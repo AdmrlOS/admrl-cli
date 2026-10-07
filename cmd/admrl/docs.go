@@ -185,6 +185,9 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 // `search` is sent as well so a backend that only knows the substring
 // search still narrows the list; the exact-name match happens here.
 func resolve(ctx context.Context, c *api.Client, plural, arg string) (string, error) {
+	if plural == "organisations" {
+		return resolveOrg(c, arg)
+	}
 	if uuidRe.MatchString(arg) {
 		return strings.ToLower(arg), nil
 	}
@@ -214,6 +217,15 @@ func resolve(ctx context.Context, c *api.Client, plural, arg string) (string, er
 		return ids[0], nil
 	}
 	return "", usageErr("%d %ss are named %q (%s): use the id", len(ids), singular(plural), arg, strings.Join(ids, ", "))
+}
+
+// resolveOrg maps the Organisation document address to an id. There is one
+// Organisation document per context: no argument, or the current id.
+func resolveOrg(c *api.Client, arg string) (string, error) {
+	if arg == "" || strings.EqualFold(arg, c.OrgID) {
+		return c.OrgID, nil
+	}
+	return "", usageErr("organisation documents are only available for the current organisation (%s); pass --org <id> or run `admrl use-org <id>`", c.OrgID)
 }
 
 func singular(plural string) string { return strings.TrimSuffix(plural, "s") }
@@ -326,11 +338,14 @@ func (e *env) get(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) == 0 || len(pos) > 2 {
-		return usageErr("usage: admrl get devices|fleets|configurations [-l k=v] [-o wide|yaml|json]\n       admrl get device|fleet|configuration <id|name> [-o yaml|json]")
+		return usageErr("usage: admrl get devices|fleets|configurations [-l k=v] [-o wide|yaml|json]\n       admrl get device|fleet|configuration <id|name> [-o yaml|json]\n       admrl get organisation [-o yaml|json]")
 	}
 	plural, _, ok := documents.Resource(pos[0])
 	if !ok {
-		return usageErr("unknown resource %q (want devices, fleets or configurations)", pos[0])
+		return usageErr("unknown resource %q (want devices, fleets, configurations or organisation)", pos[0])
+	}
+	if plural == "organisations" && len(pos) == 1 {
+		pos = append(pos, "") // singleton: the current organisation
 	}
 	c, err := e.docClient(&df)
 	if err != nil {
@@ -547,6 +562,9 @@ func dashes(row []string) string {
 // ---- render / put ----
 
 func render(ctx context.Context, c *api.Client, plural, id string, doc *documents.Document) (*documents.RenderResult, error) {
+	if plural == "organisations" {
+		return nil, usageErr("the server has no dry-run preview for the Organisation document; apply it without --dry-run (device policy is validated on write)")
+	}
 	body, err := doc.WithoutStatus().JSON()
 	if err != nil {
 		return nil, err
@@ -641,8 +659,13 @@ func (e *env) edit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(pos) == 1 {
+		if p, _, ok := documents.Resource(pos[0]); ok && p == "organisations" {
+			pos = append(pos, "") // singleton: the current organisation
+		}
+	}
 	if len(pos) != 2 {
-		return usageErr("usage: admrl edit device|fleet|configuration <id|name> [--yes]")
+		return usageErr("usage: admrl edit device|fleet|configuration <id|name> [--yes]\n       admrl edit organisation [--yes]")
 	}
 	plural, _, ok := documents.Resource(pos[0])
 	if !ok {
@@ -712,12 +735,16 @@ func (e *env) edit(ctx context.Context, args []string) error {
 		keep = true
 		return usageErr("metadata.id cannot be changed (%s -> %s); your edits are in %s", orig.Meta().ID, m.ID, path)
 	}
-	r, err := render(ctx, c, plural, id, next)
-	if err != nil {
-		keep = true
-		return fmt.Errorf("%w\nyour edits are in %s", err, path)
+	if plural == "organisations" {
+		fmt.Fprintf(e.stdout, "%s: no server preview is available; the change is validated when applied\n", orig.Ref())
+	} else {
+		r, err := render(ctx, c, plural, id, next)
+		if err != nil {
+			keep = true
+			return fmt.Errorf("%w\nyour edits are in %s", err, path)
+		}
+		documents.PrintRender(e.stdout, orig.Ref(), r, e.palette())
 	}
-	documents.PrintRender(e.stdout, orig.Ref(), r, e.palette())
 	if !*yes && !confirm(e, "Apply this change? [y/N] ") {
 		keep = true
 		fmt.Fprintf(e.stderr, "Not applied. Your edits are in %s\n", path)
@@ -758,13 +785,17 @@ func target(ctx context.Context, c *api.Client, d *documents.Document, n int) (s
 	}
 	plural, kind, ok := documents.Resource(m.Kind)
 	if !ok || kind != m.Kind {
-		return "", "", fmt.Errorf("document %d: unsupported kind %q (want Device, Fleet or Configuration)", n, m.Kind)
+		return "", "", fmt.Errorf("document %d: unsupported kind %q (want Device, Fleet, Configuration or Organisation)", n, m.Kind)
 	}
 	if m.APIVersion != "" && m.APIVersion != documents.APIVersion {
 		return "", "", fmt.Errorf("document %d: unsupported apiVersion %q (want %s)", n, m.APIVersion, documents.APIVersion)
 	}
 	if m.ID != "" {
 		return plural, m.ID, nil
+	}
+	if plural == "organisations" {
+		id, err := resolveOrg(c, "")
+		return plural, id, err
 	}
 	if m.Name == "" {
 		return "", "", fmt.Errorf("document %d (%s) has neither metadata.id nor metadata.name", n, m.Kind)
@@ -1132,6 +1163,7 @@ func (e *env) diagnose(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintln(out)
 	}
+	printSchedule(out, p, m["schedule"])
 	issues, _ := m["issues"].([]any)
 	if len(issues) == 0 {
 		fmt.Fprintln(out, "\nNo issues found.")

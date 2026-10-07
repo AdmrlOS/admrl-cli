@@ -44,6 +44,9 @@ Devices, fleets and configurations (documents):
   admrl edit device|fleet|configuration <id|name> [--yes]
   admrl apply -f <file|-> [--dry-run]
   admrl diff -f <file|->
+  admrl get|edit organisation [-o yaml|json]   the organisation document (spec.policy: device policy)
+  admrl fleets duplicate <id|name> --name N [--description D] [--no-configuration]
+  admrl configurations duplicate <id|name> --name N [--description D] [--version V]
   admrl move device <id|name> --fleet <id|name>
   admrl override device <id|name> --set k=v... [--unset k] [--expires 2h] | --clear
   admrl watch device <id|name>      stream condition, workload and progress changes
@@ -129,7 +132,8 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 	var cmdErr error
 	switch args[0] {
 	case "login", "whoami", "logout", "ssh-proxy", "use-org",
-		"get", "edit", "apply", "diff", "move", "override", "watch", "diagnose", "state", "probe", "rollout":
+		"get", "edit", "apply", "diff", "move", "override", "watch", "diagnose", "state", "probe", "rollout",
+		"fleets", "fleet", "configurations", "configuration":
 		if err := e.needStore(); err != nil {
 			fmt.Fprintln(stderr, "admrl:", err)
 			return 1
@@ -168,6 +172,10 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		cmdErr = e.probe(ctx, args[1:])
 	case "rollout", "rollouts":
 		cmdErr = e.rollout(ctx, args[1:])
+	case "fleets", "fleet":
+		cmdErr = e.duplicateCmd(ctx, "fleets", args[1:])
+	case "configurations", "configuration":
+		cmdErr = e.duplicateCmd(ctx, "configurations", args[1:])
 	case "ssh-config":
 		fmt.Fprint(stdout, sshConfig)
 	case "version", "--version":

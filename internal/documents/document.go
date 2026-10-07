@@ -33,7 +33,7 @@ type Document struct {
 	Object map[string]any
 }
 
-// Kind returns the document kind ("Device", "Fleet", "Configuration").
+// Kind returns the document kind ("Device", "Fleet", "Configuration", "Organisation").
 func (d *Document) Kind() string { s, _ := d.Object["kind"].(string); return s }
 
 // Meta returns the typed metadata.
@@ -199,6 +199,8 @@ func Resource(word string) (plural, kind string, ok bool) {
 		return "fleets", "Fleet", true
 	case "configuration", "configurations", "config", "configs", "cfg":
 		return "configurations", "Configuration", true
+	case "organisation", "organisations", "organization", "organizations", "org", "orgs":
+		return "organisations", "Organisation", true
 	}
 	return "", "", false
 }
