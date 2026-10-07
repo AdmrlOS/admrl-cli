@@ -1,0 +1,7 @@
+/bin/
+/dist/
+*.creds
+*.seed
+*.nk
+.env
+.DS_Store
