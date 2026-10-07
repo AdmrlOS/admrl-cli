@@ -33,7 +33,7 @@ Usage:
   admrl login [--api URL]          sign in through the portal
   admrl whoami                     show the signed-in user
   admrl logout                     sign out (revokes the token)
-  admrl ssh-proxy [flags] <device> carry an SSH connection to a device
+  admrl ssh-proxy [flags] <device> carry an SSH connection to a device (--no-login: never prompt)
   admrl ssh-config                 print an ~/.ssh/config entry
   admrl use-org [<org-id>]         show or set the organisation for the commands below
   admrl version
@@ -59,6 +59,10 @@ Rollouts:
   admrl rollout pause|resume <id|name>
   admrl rollout cancel|rollback <id|name> [--yes]
 
+Signed out, expired or revoked? Commands that need the login start the sign-in
+themselves (prompt on stderr, browser opened, then they carry on) when a
+terminal is available; without one they fail with the old message.
+
 SSH:
   ssh -o ProxyCommand='admrl ssh-proxy %%h' root@<device-id>
   or add the 'admrl ssh-config' block and run:  ssh root@<device-id>.admrl
@@ -70,6 +74,7 @@ Environment:
   EDITOR, VISUAL     editor for admrl edit
   NO_COLOR           disable colour
   ADMRL_DEBUG=1      same as ssh-proxy -v
+  ADMRL_NO_AUTO_LOGIN=1  never start a sign-in inline (also --no-login); errors instead
 `
 
 func main() {
@@ -82,6 +87,9 @@ type env struct {
 	stderr io.Writer
 	store  *credentials.Store // set by needStore, only for commands that use the login
 	now    func() time.Time
+	ctx    context.Context // command context, for docClient
+	// noLogin turns off the inline sign-in (--no-login).
+	noLogin bool
 }
 
 // needStore resolves the credentials file. Only commands that read or
@@ -116,6 +124,7 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
 	defer stop()
+	e.ctx = ctx
 
 	var cmdErr error
 	switch args[0] {
@@ -228,11 +237,11 @@ func (e *env) client(apiFlag string) (*api.Client, error) {
 		return nil, err
 	}
 	if !saved.Valid(e.now()) {
-		return nil, errors.New("your login has expired: run `admrl login`")
+		return nil, &needLoginError{msg: "your login has expired: run `admrl login`"}
 	}
 	base := apiURL(apiFlag, saved)
 	if strings.TrimRight(base, "/") != strings.TrimRight(saved.API, "/") {
-		return nil, fmt.Errorf("signed in to %s, not %s: run `admrl login --api %s`", saved.API, base, base)
+		return nil, &needLoginError{msg: fmt.Sprintf("signed in to %s, not %s: run `admrl login --api %s`", saved.API, base, base)}
 	}
 	c, err := api.New(base, version.UserAgent())
 	if err != nil {
@@ -287,9 +296,11 @@ func (e *env) sshProxy(ctx context.Context, args []string) error {
 	verbose := fs.Bool("v", false, "log transport details to stderr")
 	natsURL := fs.String("nats", "", "mesh URL override (debugging)")
 	apiFlag := fs.String("api", "", "API URL")
+	noLogin := fs.Bool("no-login", false, "fail instead of starting a sign-in when signed out (or ADMRL_NO_AUTO_LOGIN=1)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	e.noLogin = *noLogin
 	if d := os.Getenv("ADMRL_DEBUG"); d == "1" || d == "true" {
 		*verbose = true
 	}
@@ -301,7 +312,7 @@ func (e *env) sshProxy(ctx context.Context, args []string) error {
 	}
 	device := strings.TrimSuffix(strings.ToLower(fs.Arg(0)), ".admrl")
 
-	c, err := e.client(*apiFlag)
+	c, err := e.authClient(ctx, *apiFlag)
 	if err != nil {
 		return err
 	}
@@ -312,9 +323,22 @@ func (e *env) sshProxy(ctx context.Context, args []string) error {
 		mode = sshproxy.DirectOnly
 	}
 	logger := log.New(e.stderr, "admrl: ", 0)
-	s, err := sshproxy.Open(ctx, c, sshproxy.Options{
-		DeviceID: device, Mode: mode, NATSURL: *natsURL, Log: logger, Debug: *verbose,
-	})
+	open := func(c *api.Client) (*sshproxy.Session, error) {
+		return sshproxy.Open(ctx, c, sshproxy.Options{
+			DeviceID: device, Mode: mode, NATSURL: *natsURL, Log: logger, Debug: *verbose,
+		})
+	}
+	s, err := open(c)
+	if api.IsStatus(err, 401) && e.autoLoginOK() {
+		// Revoked or expired server-side: sign in again once and retry once.
+		if lerr := e.ensureLogin(ctx, c.BaseURL, c.Token, "your login is no longer valid (expired or signed out elsewhere)"); lerr != nil {
+			return lerr
+		}
+		if c, err = e.client(*apiFlag); err != nil {
+			return err
+		}
+		s, err = open(c)
+	}
 	if err != nil {
 		var apiErr *api.Error
 		if errors.As(err, &apiErr) && apiErr.Status != 401 {

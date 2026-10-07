@@ -114,6 +114,7 @@ func docAPIError(err error, what string) error {
 
 type docFlags struct {
 	api, org, output string
+	noLogin          bool
 }
 
 func (e *env) flags(name string, df *docFlags) *flag.FlagSet {
@@ -121,6 +122,7 @@ func (e *env) flags(name string, df *docFlags) *flag.FlagSet {
 	fs.SetOutput(e.stderr)
 	fs.StringVar(&df.api, "api", "", "API URL")
 	fs.StringVar(&df.org, "org", "", "organisation id (default $ADMRL_ORG or `admrl use-org`)")
+	fs.BoolVar(&df.noLogin, "no-login", false, "fail instead of starting a sign-in when signed out (or ADMRL_NO_AUTO_LOGIN=1)")
 	return fs
 }
 
@@ -152,7 +154,12 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 // ---- client, org, resolution ----
 
 func (e *env) docClient(df *docFlags) (*api.Client, error) {
-	c, err := e.client(df.api)
+	e.noLogin = df.noLogin
+	ctx := e.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c, err := e.authClient(ctx, df.api)
 	if err != nil {
 		return nil, err
 	}

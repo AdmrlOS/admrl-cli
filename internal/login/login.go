@@ -24,6 +24,9 @@ type Options struct {
 	ClientVersion string
 	// Out receives the instructions for the user.
 	Out io.Writer
+	// OpenURL, if set, is called with the approval link once it is shown
+	// (best effort browser launch).
+	OpenURL func(url string)
 	// Sleep waits between polls (tests replace it).
 	Sleep func(ctx context.Context, d time.Duration) error
 }
@@ -63,6 +66,9 @@ func Run(ctx context.Context, c Client, o Options) (*api.TokenResponse, error) {
 		link = da.VerificationURI
 	}
 	fmt.Fprintf(o.Out, "\nTo sign in, open:\n\n    %s\n\nand check the code matches:  %s\n\n", link, da.UserCode)
+	if o.OpenURL != nil {
+		o.OpenURL(link)
+	}
 	fmt.Fprintf(o.Out, "Waiting for approval (expires in %s)...\n", time.Duration(da.ExpiresIn)*time.Second)
 
 	interval := time.Duration(da.Interval) * time.Second

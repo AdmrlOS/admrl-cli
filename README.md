@@ -57,9 +57,32 @@ the session is ended rather than continued without it.
 | `admrl login [--api URL]` | sign in (default API `https://api.admrl.co`) |
 | `admrl whoami` | show the signed-in user and expiry |
 | `admrl logout` | revoke the token and delete it locally |
-| `admrl ssh-proxy [-v] [--relay\|--direct] [--api URL] [--nats URL] <device>` | ProxyCommand; `<device>` is the device ID, optionally with `.admrl`. `--api` must match the API you signed in to; `--nats` overrides the mesh address (debugging) |
+| `admrl ssh-proxy [-v] [--relay\|--direct] [--api URL] [--nats URL] [--no-login] <device>` | ProxyCommand; `<device>` is the device ID, optionally with `.admrl`. `--api` must match the API you signed in to; `--nats` overrides the mesh address (debugging) |
 | `admrl ssh-config` | print an `~/.ssh/config` block |
 | `admrl version` | print the version and commit |
+
+### Inline sign-in
+
+If you are signed out, the login has expired, was revoked, or is for a
+different API than the one requested, commands that need it start the portal
+sign-in themselves and then carry on: no need to run `admrl login` first. This
+also applies to `ssh-proxy`, so `ssh root@<device-id>.admrl` just works.
+
+- The prompt (link and code) goes to **stderr** and the browser is opened on a
+  best-effort basis. `ssh-proxy` never writes prompts to stdout or reads stdin,
+  which carry the SSH stream.
+- It only happens when a terminal is available (`/dev/tty` is openable). In CI
+  or scripts you get the old error (`not signed in: run admrl login`).
+- Disable with `--no-login` or `ADMRL_NO_AUTO_LOGIN=1`.
+- A `401` from the API (revoked elsewhere) triggers one re-login and one retry;
+  a second `401` is reported.
+- Signing in to a different API than the saved one replaces the saved login
+  (one login is stored at a time).
+- Several processes started together (scp, an IDE's remote session) share one
+  sign-in through a lock file next to the credentials file; the others wait
+  and reuse the result (Unix only).
+- OpenSSH's `ConnectTimeout` may expire while you approve the sign-in; sign in
+  once with `admrl login` first, or approve quickly and retry.
 
 Environment: `ADMRL_API`, `ADMRL_CONFIG_DIR`, `ADMRL_DEBUG=1` (same as `-v`).
 
