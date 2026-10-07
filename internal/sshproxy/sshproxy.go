@@ -32,7 +32,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/pion/ice/v4"
-	"github.com/pion/stun/v3"
+	"github.com/pion/stun/v4"
 	"github.com/qdynamicsco/admrl-cli/internal/api"
 	"github.com/qdynamicsco/admrl-cli/internal/pqcstream"
 	"github.com/xtaci/kcp-go/v5"
