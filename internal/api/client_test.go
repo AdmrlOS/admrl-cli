@@ -109,3 +109,31 @@ func TestClientCalls(t *testing.T) {
 		t.Fatal("error text")
 	}
 }
+
+func TestExecSession(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/cli/workload/exec/session" || r.Method != http.MethodPost {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		if got["device_id"] == "forbidden" {
+			reply(w, 403, "you do not have workload_exec access", nil)
+			return
+		}
+		reply(w, 200, "ok", map[string]any{"jwt": "J", "session_id": "wd_0123456789abcdef0123", "inbox_prefix": "_INBOX.wd",
+			"device_id": "dev", "device_name": "edge", "nats_urls": []string{"tls://hub"}, "mode": "debug"})
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "ua")
+	s, err := c.ExecSession(context.Background(), "dev", "UKEY", true)
+	if err != nil || s.Mode != "debug" || s.SessionID != "wd_0123456789abcdef0123" || s.InboxPrefix != "_INBOX.wd" || s.NATSURLs[0] != "tls://hub" || s.DeviceName != "edge" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if got["pub_key"] != "UKEY" || got["debug"] != true || got["device_id"] != "dev" {
+		t.Errorf("body=%v", got)
+	}
+	if _, err := c.ExecSession(context.Background(), "forbidden", "UKEY", false); !IsStatus(err, 403) {
+		t.Errorf("err=%v", err)
+	}
+}

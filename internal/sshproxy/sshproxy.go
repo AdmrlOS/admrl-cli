@@ -59,10 +59,55 @@ type SessionSource interface {
 	SSHSession(ctx context.Context, deviceID, pubKey string) (*api.SSHSession, error)
 }
 
+// Subjects names the NATS subjects of one kind of session, so the same
+// transport (ICE + KCP, or the NATS relay, then the PQC upgrade) carries
+// SSH and workload exec. Each function receives the device and session ID.
+type Subjects struct {
+	// Name labels the NATS connection ("admrl-cli <Name> <session>").
+	Name string
+	// Offer is the direct-path ICE offer request subject.
+	Offer func(device, session string) string
+	// Relay is the relay request subject; RelayBody its payload.
+	Relay     func(device, session string) string
+	RelayBody func(session string) []byte
+	// C2S and S2C are the relay stream subjects.
+	C2S, S2C func(device, session string) string
+}
+
+// SSHSubjects is the device's ssh protocol (and the default).
+var SSHSubjects = Subjects{
+	Name:      "ssh",
+	Offer:     func(d, _ string) string { return "cmd." + d + ".webrtc.offer" },
+	Relay:     func(d, _ string) string { return "cmd." + d + ".ssh.nats" },
+	RelayBody: func(s string) []byte { return []byte(s) },
+	C2S:       func(d, s string) string { return "cmd." + d + ".ssh." + s + ".c2s" },
+	S2C:       func(d, s string) string { return "edge." + d + ".ssh." + s + ".s2c" },
+}
+
+// ExecSubjects is the workload exec protocol: the session is bound in
+// every subject and the relay request carries no body.
+var ExecSubjects = Subjects{
+	Name:      "exec",
+	Offer:     func(d, s string) string { return "cmd." + d + ".exec." + s + ".offer" },
+	Relay:     func(d, s string) string { return "cmd." + d + ".exec." + s + ".relay" },
+	RelayBody: func(string) []byte { return nil },
+	C2S:       func(d, s string) string { return "cmd." + d + ".exec." + s + ".c2s" },
+	S2C:       func(d, s string) string { return "edge." + d + ".exec." + s + ".s2c" },
+}
+
+// SessionFunc issues a session credential (see SessionSource).
+type SessionFunc func(ctx context.Context, deviceID, pubKey string) (*api.SSHSession, error)
+
+// StreamFunc runs on the established device stream (after the PQC
+// negotiation) and returns when the session is over.
+type StreamFunc func(stream io.ReadWriteCloser) error
+
 // Options configures one proxied connection.
 type Options struct {
 	DeviceID string
 	Mode     Mode
+	// Subjects selects the protocol; the zero value is SSH.
+	Subjects Subjects
 	// NATSURL overrides the server list from the session (debugging).
 	NATSURL string
 	// STUN servers for the direct path; nil uses DefaultSTUN, empty slice
@@ -72,6 +117,9 @@ type Options struct {
 	Insecure bool
 	Log      *log.Logger // diagnostics to stderr; never stdout
 	Debug    bool
+	// Quiet moves the routine "direct path ..." / "relaying" notices to
+	// Debug only, for callers whose stderr belongs to the user's command.
+	Quiet bool
 
 	// Timeouts (zero = defaults matching the device).
 	GatherTimeout time.Duration // 5s
@@ -81,6 +129,9 @@ type Options struct {
 }
 
 func (o *Options) defaults() {
+	if o.Subjects.Offer == nil {
+		o.Subjects = SSHSubjects
+	}
 	if o.Log == nil {
 		o.Log = log.New(io.Discard, "", 0)
 	}
@@ -101,6 +152,15 @@ func (o *Options) defaults() {
 	}
 }
 
+// infof logs a routine notice (Debug only when Quiet).
+func (o *Options) infof(format string, args ...any) {
+	if o.Quiet {
+		o.debugf(format, args...)
+		return
+	}
+	o.Log.Printf(format, args...)
+}
+
 func (o *Options) debugf(format string, args ...any) {
 	if o.Debug {
 		o.Log.Printf(format, args...)
@@ -117,6 +177,11 @@ type Session struct {
 
 // Open obtains a session credential and connects to the mesh.
 func Open(ctx context.Context, src SessionSource, opts Options) (*Session, error) {
+	return OpenWith(ctx, src.SSHSession, opts)
+}
+
+// OpenWith is Open with an explicit credential source (workload exec).
+func OpenWith(ctx context.Context, issue SessionFunc, opts Options) (*Session, error) {
 	opts.defaults()
 	kp, err := nkeys.CreateUser()
 	if err != nil {
@@ -124,7 +189,7 @@ func Open(ctx context.Context, src SessionSource, opts Options) (*Session, error
 	}
 	pub, _ := kp.PublicKey()
 	seed, _ := kp.Seed()
-	cred, err := src.SSHSession(ctx, opts.DeviceID, pub)
+	cred, err := issue(ctx, opts.DeviceID, pub)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +202,7 @@ func Open(ctx context.Context, src SessionSource, opts Options) (*Session, error
 	}
 	s := &Session{opts: opts, cred: cred, ended: make(chan string, 1)}
 	natsOpts := []nats.Option{
-		nats.Name("admrl-cli ssh " + cred.SessionID),
+		nats.Name("admrl-cli " + opts.Subjects.Name + " " + cred.SessionID),
 		nats.UserJWTAndSeed(cred.JWT, string(seed)),
 		nats.CustomInboxPrefix(cred.InboxPrefix),
 		nats.Timeout(10 * time.Second),
@@ -228,10 +293,16 @@ func (s *Session) Close() {
 // Proxy carries the SSH stream between stdio and the device until either
 // side closes.
 func (s *Session) Proxy(ctx context.Context, stdin io.ReadCloser, stdout io.Writer) error {
+	return s.Run(ctx, func(stream io.ReadWriteCloser) error { return bridge(stream, stdin, stdout) })
+}
+
+// Run establishes the stream (direct, else relayed per the mode) and
+// hands it to fn. The stream is closed when ctx ends or fn returns.
+func (s *Session) Run(ctx context.Context, fn StreamFunc) error {
 	o := &s.opts
 	device := s.cred.DeviceID
 	if o.Mode != RelayOnly {
-		err := s.direct(ctx, device, stdin, stdout)
+		err := s.direct(ctx, device, fn)
 		if err == nil {
 			return nil
 		}
@@ -241,9 +312,9 @@ func (s *Session) Proxy(ctx context.Context, stdin io.ReadCloser, stdout io.Writ
 		if o.Mode == DirectOnly {
 			return fmt.Errorf("no direct path to the device (relay disabled): %w", err)
 		}
-		o.Log.Printf("[mesh] no direct path, relaying through the mesh")
+		o.infof("[mesh] no direct path, relaying through the mesh")
 	}
-	return s.relay(ctx, device, stdin, stdout)
+	return s.relay(ctx, device, fn)
 }
 
 // errNoDirectPath wraps failures before any byte was carried, which are
@@ -270,7 +341,7 @@ func (c *icePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 func (c *icePacketConn) WriteTo(p []byte, _ net.Addr) (int, error) { return c.Conn.Write(p) }
 
-func (s *Session) direct(ctx context.Context, device string, stdin io.ReadCloser, stdout io.Writer) error {
+func (s *Session) direct(ctx context.Context, device string, fn StreamFunc) error {
 	o := &s.opts
 	var urls []*stun.URI
 	for _, u := range o.STUN {
@@ -335,7 +406,7 @@ func (s *Session) direct(ctx context.Context, device string, stdin io.ReadCloser
 
 	// ICE on carrier-grade or symmetric NAT can take 15-20s; the request
 	// timeout must exceed the device's dial so it is not torn down early.
-	msg, err := s.nc.Request("cmd."+device+".webrtc.offer", offer, o.OfferTimeout)
+	msg, err := s.nc.Request(o.Subjects.Offer(device, s.cred.SessionID), offer, o.OfferTimeout)
 	if err != nil {
 		return fmt.Errorf("%w: signalling: %v", errNoDirectPath, err)
 	}
@@ -356,7 +427,7 @@ func (s *Session) direct(ctx context.Context, device string, stdin io.ReadCloser
 	}
 	connected.Store(true)
 	if pair, err := agent.GetSelectedCandidatePair(); err == nil && pair != nil {
-		o.Log.Printf("[mesh] direct path %s:%d (%s) -> %s:%d (%s)",
+		o.infof("[mesh] direct path %s:%d (%s) -> %s:%d (%s)",
 			pair.Local.Address(), pair.Local.Port(), pair.Local.Type(),
 			pair.Remote.Address(), pair.Remote.Port(), pair.Remote.Type())
 	}
@@ -399,7 +470,7 @@ func (s *Session) direct(ctx context.Context, device string, stdin io.ReadCloser
 		return err
 	}
 	go func() { <-ctx.Done(); _ = stream.Close(); _ = l.Close() }()
-	return bridge(stream, stdin, stdout)
+	return fn(stream)
 }
 
 // negotiateTimeout bounds the device's proposal and the whole PQC
@@ -422,13 +493,13 @@ func (s *Session) secure(raw io.ReadWriteCloser) (io.ReadWriteCloser, error) {
 	return stream, nil
 }
 
-func (s *Session) relay(ctx context.Context, device string, stdin io.ReadCloser, stdout io.Writer) error {
+func (s *Session) relay(ctx context.Context, device string, fn StreamFunc) error {
 	sid := s.cred.SessionID
-	ns, err := newNATSStream(s.nc, "cmd."+device+".ssh."+sid+".c2s", "edge."+device+".ssh."+sid+".s2c")
+	ns, err := newNATSStream(s.nc, s.opts.Subjects.C2S(device, sid), s.opts.Subjects.S2C(device, sid))
 	if err != nil {
 		return err
 	}
-	resp, err := s.nc.Request("cmd."+device+".ssh.nats", []byte(sid), s.opts.RelayTimeout)
+	resp, err := s.nc.Request(s.opts.Subjects.Relay(device, sid), s.opts.Subjects.RelayBody(sid), s.opts.RelayTimeout)
 	if err != nil {
 		_ = ns.Close()
 		if errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrTimeout) {
@@ -440,7 +511,7 @@ func (s *Session) relay(ctx context.Context, device string, stdin io.ReadCloser,
 		_ = ns.Close()
 		return fmt.Errorf("the device refused the session: %q", resp.Data)
 	}
-	s.opts.Log.Printf("[mesh] relaying through the mesh (session ends when the credential expires at %s)",
+	s.opts.infof("[mesh] relaying through the mesh (session ends when the credential expires at %s)",
 		s.cred.ExpiresAt.Local().Format(time.Kitchen))
 	stream, err := s.secure(ns)
 	if err != nil {
@@ -461,7 +532,7 @@ func (s *Session) relay(ctx context.Context, device string, stdin io.ReadCloser,
 		}
 		_ = stream.Close()
 	}()
-	return bridge(stream, stdin, stdout)
+	return fn(stream)
 }
 
 // bridge copies both ways until either direction ends.

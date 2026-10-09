@@ -626,3 +626,47 @@ func TestNATSStreamReadDeadline(t *testing.T) {
 		t.Fatalf("after clearing: %q %v", buf[:n], err)
 	}
 }
+
+func TestSubjects(t *testing.T) {
+	const d, s = "dev", "sess"
+	for _, c := range []struct {
+		name string
+		subj Subjects
+		want [4]string
+		body string
+	}{
+		{"ssh", SSHSubjects, [4]string{"cmd.dev.webrtc.offer", "cmd.dev.ssh.nats", "cmd.dev.ssh.sess.c2s", "edge.dev.ssh.sess.s2c"}, "sess"},
+		{"exec", ExecSubjects, [4]string{"cmd.dev.exec.sess.offer", "cmd.dev.exec.sess.relay", "cmd.dev.exec.sess.c2s", "edge.dev.exec.sess.s2c"}, ""},
+	} {
+		got := [4]string{c.subj.Offer(d, s), c.subj.Relay(d, s), c.subj.C2S(d, s), c.subj.S2C(d, s)}
+		if got != c.want || string(c.subj.RelayBody(s)) != c.body {
+			t.Errorf("%s: %v body %q", c.name, got, c.subj.RelayBody(s))
+		}
+	}
+	o := Options{}
+	o.defaults()
+	if o.Subjects.Name != "ssh" {
+		t.Error("the zero Subjects must mean ssh")
+	}
+}
+
+func TestQuietMovesNoticesToDebug(t *testing.T) {
+	var buf syncBuffer
+	l := log.New(&buf, "", 0)
+	o := Options{Log: l, Quiet: true}
+	o.infof("notice")
+	if buf.String() != "" {
+		t.Errorf("quiet printed %q", buf.String())
+	}
+	o.Debug = true
+	o.infof("notice")
+	if !strings.Contains(buf.String(), "notice") {
+		t.Error("debug must show the notice")
+	}
+	buf = syncBuffer{}
+	o = Options{Log: l}
+	o.infof("notice")
+	if !strings.Contains(buf.String(), "notice") {
+		t.Error("default must show the notice")
+	}
+}

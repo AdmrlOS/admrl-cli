@@ -9,6 +9,7 @@ require (
 	github.com/pion/ice/v4 v4.4.6
 	github.com/pion/stun/v4 v4.0.1
 	github.com/xtaci/kcp-go/v5 v5.6.72
+	golang.org/x/term v0.46.0
 	sigs.k8s.io/yaml v1.6.0
 )
 

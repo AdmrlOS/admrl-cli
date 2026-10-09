@@ -59,7 +59,45 @@ the session is ended rather than continued without it.
 | `admrl logout` | revoke the token and delete it locally |
 | `admrl ssh-proxy [-v] [--relay\|--direct] [--api URL] [--nats URL] [--no-login] <device>` | ProxyCommand; `<device>` is the device ID, optionally with `.admrl`. `--api` must match the API you signed in to; `--nats` overrides the mesh address (debugging) |
 | `admrl ssh-config` | print an `~/.ssh/config` block |
+| `admrl shell [-v] [--debug] [--relay\|--direct] [--org ID] [--api URL] [--no-login] <device>` | interactive shell in the device's running workload container |
+| `admrl exec [-i] [-t] [--debug] [-v] [--relay\|--direct] [--org ID] [--api URL] [--no-login] <device> [-- cmd args...]` | run a command (or a shell) in the workload container |
 | `admrl version` | print the version and commit |
+
+### Shell and exec in the workload container
+
+```sh
+admrl shell edge-1                       # interactive shell, detected on the device
+admrl exec edge-1 -- ls -l /data         # one command: stdout, stderr and exit code pass through
+admrl exec edge-1 -it -- sh              # pick the shell yourself
+tar c . | admrl exec edge-1 -i -- tar x -C /data
+admrl shell edge-1 --debug               # images without a shell
+```
+
+`<device>` is a device name or UUID (names are looked up in the current
+organisation: `--org`, `ADMRL_ORG` or `admrl use-org`; a UUID needs no
+organisation). The session runs inside the workload container like
+`kubectl exec` / `crun exec`, over the same transport as `ssh-proxy` (direct
+ICE/KCP path when possible, otherwise relayed through the mesh, inside the
+hybrid ML-KEM-768 + X25519 tunnel). Routine transport notices are shown only
+with `-v` so a command's stderr stays its own.
+
+- Permission: `workload_exec` on the device (anyone with `shell` has it).
+  The fleet's SSH-disabled switch also blocks exec.
+- `-t` allocates a terminal and defaults on when stdin and stdout are terminals
+  and no command is given. `-i` forwards stdin (always on with `-t` and `shell`).
+  Without `-i` the command sees an immediate end of input.
+- With a terminal the local tty is put in raw mode (restored on every exit,
+  including signals and panics), window resizes are forwarded, and Ctrl-C
+  reaches the remote process. Without one, SIGINT, SIGTERM and SIGHUP are
+  forwarded to the remote process; a second signal abandons the session.
+- `--debug` runs a **host** busybox shell entered into the container's
+  namespaces, for images that have no shell. It is host-level access and needs
+  the `shell` permission, not just `workload_exec`.
+- Exit codes: the command's own code; `128+N` if it was killed by signal N;
+  `127` when the container has no shell (`no_shell`); `125` for any other
+  failure of the session itself (no workload, workload restarting, busy,
+  disabled, transport error); `1` for sign-in or API errors; `2` for usage.
+- On Windows there is no live window resize (the size at start is used).
 
 ### Inline sign-in
 

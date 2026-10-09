@@ -224,3 +224,23 @@ func (c *Client) SSHSession(ctx context.Context, deviceID, pubKey string) (*SSHS
 	}
 	return &out, nil
 }
+
+// ExecSession is a credential for one workload exec session. The backend
+// answers with the ssh session shape plus Mode ("workload" or "debug"); the
+// embedded SSHSession keeps the field names isolated in one place.
+type ExecSession struct {
+	SSHSession
+	Mode string `json:"mode"`
+}
+
+// ExecSession exchanges the CLI token for one exec session on deviceID,
+// bound to the caller's ephemeral NATS public key. debug requests the host
+// busybox shell entered into the container's namespaces (needs `shell`).
+func (c *Client) ExecSession(ctx context.Context, deviceID, pubKey string, debug bool) (*ExecSession, error) {
+	var out ExecSession
+	body := map[string]any{"device_id": deviceID, "pub_key": pubKey, "debug": debug}
+	if err := c.do(ctx, http.MethodPost, "/v1/cli/workload/exec/session", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

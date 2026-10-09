@@ -5,6 +5,8 @@
 //	admrl logout                   sign out and revoke the token
 //	admrl ssh-proxy <device-id>    ProxyCommand for OpenSSH
 //	admrl ssh-config               print an ~/.ssh/config block
+//	admrl shell <device>           shell in the device's workload container
+//	admrl exec <device> [-- cmd]   run a command in the workload container
 package main
 
 import (
@@ -35,6 +37,8 @@ Usage:
   admrl logout                     sign out (revokes the token)
   admrl ssh-proxy [flags] <device> carry an SSH connection to a device (--no-login: never prompt)
   admrl ssh-config                 print an ~/.ssh/config entry
+  admrl shell [flags] <device>     interactive shell in the device's workload container
+  admrl exec [flags] <device> [-- command args...]   run a command in the workload container
   admrl use-org [<org-id>]         show or set the organisation for the commands below
   admrl version
 
@@ -65,6 +69,19 @@ Rollouts:
 Signed out, expired or revoked? Commands that need the login start the sign-in
 themselves (prompt on stderr, browser opened, then they carry on) when a
 terminal is available; without one they fail with the old message.
+
+Shell and exec (device by name or id; needs the workload_exec permission, and remote access enabled on the fleet):
+  admrl shell edge-1                        interactive shell, detected automatically
+  admrl exec edge-1 -- ls -l /data          one command; stdout/stderr/exit code pass through
+  admrl exec edge-1 -it -- sh               -i keep stdin open, -t allocate a terminal
+  tar c . | admrl exec edge-1 -i -- tar x -C /data
+  Flags: -i, -t, --debug, -v, --relay, --direct, --org, --api, --no-login.
+  -t is the default with no command when stdin and stdout are terminals.
+  --debug: host busybox shell entered into the container's namespaces, for
+  images without a shell (needs the shell permission, not just workload_exec).
+  Exit codes: the command's own, 128+N when killed by signal N, 127 when the
+  container has no shell, 125 for any other failure of the session itself.
+  Ctrl-C reaches the remote process; without a terminal INT/TERM/HUP are forwarded.
 
 SSH:
   ssh -o ProxyCommand='admrl ssh-proxy %%h' root@<device-id>
@@ -125,13 +142,18 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 	}
 	e := &env{stdin: stdin, stdout: stdout, stderr: stderr, now: time.Now}
 
-	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
+	ctx, stop := context.WithCancel(context.Background())
+	if args[0] != "shell" && args[0] != "exec" {
+		// shell and exec handle INT/TERM/HUP themselves: they forward them to
+		// the remote process rather than just ending.
+		ctx, stop = signal.NotifyContext(context.Background(), shutdownSignals...)
+	}
 	defer stop()
 	e.ctx = ctx
 
 	var cmdErr error
 	switch args[0] {
-	case "login", "whoami", "logout", "ssh-proxy", "use-org",
+	case "login", "whoami", "logout", "ssh-proxy", "use-org", "shell", "exec",
 		"get", "edit", "apply", "diff", "move", "override", "watch", "diagnose", "state", "probe", "rollout",
 		"fleets", "fleet", "configurations", "configuration":
 		if err := e.needStore(); err != nil {
@@ -148,6 +170,10 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		cmdErr = e.logout(ctx)
 	case "ssh-proxy":
 		cmdErr = e.sshProxy(ctx, args[1:])
+	case "shell":
+		cmdErr = e.shell(ctx, args[1:])
+	case "exec":
+		cmdErr = e.execCmd(ctx, args[1:])
 	case "use-org":
 		cmdErr = e.useOrg(args[1:])
 	case "get":
