@@ -629,6 +629,31 @@ func TestOverride(t *testing.T) {
 	}
 }
 
+func TestOverrideSparseReset(t *testing.T) {
+	d := newDocAPI(t)
+	path := "/v1/devices/" + testDevice + "/document"
+	d.json("PATCH "+path, 200, map[string]any{"message": "ok"})
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "env.LOG_LEVEL=debug"}, `{"spec":{"workload":{"override":{"environment":{"LOG_LEVEL":"debug"}}}}}`},
+		{[]string{"--set", "options.exposeDBus=true"}, `{"spec":{"workload":{"override":{"options":{"exposeDBus":true}}}}}`},
+		{[]string{"--reset", "environment.LOG_LEVEL", "--reset", "options.exposeDBus"}, `{"spec":{"workload":{"override":{"environment":{"LOG_LEVEL":null},"options":{"exposeDBus":null}}}}}`},
+	}
+	for _, tc := range cases {
+		args := append([]string{"override", "device", testDevice}, tc.args...)
+		code, _, stderr := cli(t, args...)
+		if code != 0 {
+			t.Fatalf("%v: %d %s", args, code, stderr)
+		}
+		rs := d.requests("PATCH", path)
+		if got := rs[len(rs)-1].Body; got != tc.want {
+			t.Fatalf("got %s want %s", got, tc.want)
+		}
+	}
+}
+
 func TestWatchSSE(t *testing.T) {
 	d := newDocAPI(t)
 	d.on("GET /v1/devices/"+testDevice+"/state/stream", func(w http.ResponseWriter, r *http.Request) {

@@ -14,20 +14,22 @@ import (
 // sets are "k=v" with dotted keys into spec.workload.override; "env.X" and
 // "environment.X" write override.environment.X (always a string);
 // other values are parsed as JSON scalars (true, 3, null) or kept as
-// strings. unsets set the key to null (merge-patch delete). clear nulls the
+// strings. Only supplied keys are stored, including each options field.
+// A blank environment string empties the variable; unsets (--reset and the
+// legacy --unset alias) null paths to inherit from the configuration. clear nulls the
 // whole override and its expiry.
 func OverridePatch(sets, unsets []string, expires time.Duration, clear bool, now time.Time) (map[string]any, error) {
 	workload := map[string]any{}
 	if clear {
 		if len(sets) > 0 || len(unsets) > 0 || expires != 0 {
-			return nil, fmt.Errorf("--clear cannot be combined with --set, --unset or --expires")
+			return nil, fmt.Errorf("--clear cannot be combined with --set, --reset/--unset or --expires")
 		}
 		workload["override"] = nil
 		workload["expiresAt"] = nil
 		return wrapWorkload(workload), nil
 	}
 	if len(sets) == 0 && len(unsets) == 0 && expires == 0 {
-		return nil, fmt.Errorf("nothing to change: pass --set k=v, --unset k, --expires or --clear")
+		return nil, fmt.Errorf("nothing to change: pass --set k=v, --reset path, --expires or --clear")
 	}
 	override := map[string]any{}
 	for _, s := range sets {

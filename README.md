@@ -127,6 +127,23 @@ Environment: `ADMRL_API`, `ADMRL_CONFIG_DIR`, `ADMRL_DEBUG=1` (same as `-v`).
 From the old proxy: `-device X` is now the argument, `-debug` is `-v`,
 `-no-fallback` is `--direct`, `-nats` is `--nats`. `-creds` is gone.
 
+## Sparse device overrides
+
+`admrl override device <id|name>` sends a sparse device-document merge patch: only
+supplied fields change, including options individually. Unmentioned fields inherit.
+
+```sh
+admrl override device edge-1 --set env.LOG_LEVEL=debug
+admrl override device edge-1 --set options.exposeDBus=true
+admrl override device edge-1 --reset environment.LOG_LEVEL
+admrl override device edge-1 --reset options.exposeDBus --reset image
+```
+
+`--reset` is repeatable and returns a field to its configuration value, rather than
+emptying it. Use `--set env.LOG_LEVEL=` for a blank value. `--unset` remains a
+compatibility alias for `--reset`. `--expires 2h` sets an expiry; `--clear` removes
+the entire override and its expiry.
+
 ## Development
 
 ```sh

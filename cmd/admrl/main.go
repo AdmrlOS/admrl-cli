@@ -52,7 +52,7 @@ Devices, fleets and configurations (documents):
   admrl fleets duplicate <id|name> --name N [--description D] [--no-configuration]
   admrl configurations duplicate <id|name> --name N [--description D] [--version V]
   admrl move device <id|name> --fleet <id|name>
-  admrl override device <id|name> --set k=v... [--unset k] [--expires 2h] | --clear
+  admrl override device <id|name> [--set k=v...] [--reset path...] [--expires 2h] | --clear
   admrl watch device <id|name>      stream condition, workload and progress changes
   admrl diagnose device <id|name>   verdict and issues
   admrl state device <id|name> [--live]

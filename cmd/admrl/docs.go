@@ -962,15 +962,16 @@ func (e *env) override(ctx context.Context, args []string) error {
 	var df docFlags
 	fs := e.flags("override", &df)
 	var sets, unsets stringList
-	fs.Var(&sets, "set", "key=value in spec.workload.override (env.NAME=v, desiredState=stopped, image=...); repeatable")
-	fs.Var(&unsets, "unset", "remove a key from the override; repeatable")
+	fs.Var(&sets, "set", "sparse key=value override (env.NAME=v, options.exposeDBus=true, image=...); repeatable; env.NAME= empties a variable")
+	fs.Var(&unsets, "reset", "return a path to its configuration value (environment.NAME, options.exposeDBus, image); repeatable")
+	fs.Var(&unsets, "unset", "deprecated alias for --reset (inherits, not a blank env value)")
 	expires := fs.Duration("expires", 0, "drop the override after this long (e.g. 2h)")
 	clear := fs.Bool("clear", false, "remove the whole override")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
 	}
-	dev, err := deviceArg(pos, "override", "--set k=v... [--expires 2h] | --clear")
+	dev, err := deviceArg(pos, "override", "--set k=v... [--expires 2h] | --reset path... | --clear")
 	if err != nil {
 		return err
 	}
