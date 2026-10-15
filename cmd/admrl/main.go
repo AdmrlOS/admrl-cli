@@ -39,6 +39,10 @@ Usage:
   admrl ssh-config                 print an ~/.ssh/config entry
   admrl shell [flags] <device>     interactive shell in the device's workload container
   admrl exec [flags] <device> [-- command args...]   run a command in the workload container
+  admrl edgewire forward [flags] <device> <target> <listen>   forward a local port or unix socket to a device target
+  admrl edgewire stdio [flags] <device> <target>              pipe stdin/stdout to a device target
+  admrl edgewire token [--ttl 1h] [--device id]... [--target id]...   print an EdgeWire token for other programs (shown once)
+  admrl edgewire token revoke <id>
   admrl use-org [<org-id>]         show or set the organisation for the commands below
   admrl version
 
@@ -94,6 +98,7 @@ Environment:
   EDITOR, VISUAL     editor for admrl edit
   NO_COLOR           disable colour
   ADMRL_DEBUG=1      same as ssh-proxy -v
+  ADMRL_EDGEWIRE_TRUST  dev: JSON file of EdgeWire issuer keys (replaces the embedded set)
   ADMRL_NO_AUTO_LOGIN=1  never start a sign-in inline (also --no-login); errors instead
 `
 
@@ -153,7 +158,7 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 
 	var cmdErr error
 	switch args[0] {
-	case "login", "whoami", "logout", "ssh-proxy", "use-org", "shell", "exec",
+	case "login", "whoami", "logout", "ssh-proxy", "use-org", "shell", "exec", "edgewire",
 		"get", "edit", "apply", "diff", "move", "override", "watch", "diagnose", "state", "probe", "rollout",
 		"fleets", "fleet", "configurations", "configuration":
 		if err := e.needStore(); err != nil {
@@ -174,6 +179,8 @@ func run(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		cmdErr = e.shell(ctx, args[1:])
 	case "exec":
 		cmdErr = e.execCmd(ctx, args[1:])
+	case "edgewire":
+		cmdErr = e.edgewireCmd(ctx, args[1:])
 	case "use-org":
 		cmdErr = e.useOrg(args[1:])
 	case "get":
@@ -345,6 +352,16 @@ func (e *env) sshProxy(ctx context.Context, args []string) error {
 		return errors.New("--relay and --direct are mutually exclusive")
 	}
 	device := strings.TrimSuffix(strings.ToLower(fs.Arg(0)), ".admrl")
+	if isTerminal(e.stdin) {
+		// OpenSSH always pipes the ProxyCommand's stdin. A terminal means a
+		// person ran it by hand: the device's sshd would print its banner,
+		// read the next line typed as the client banner and hang up. Refuse
+		// before signing in or opening a session on the device.
+		return usageErr("admrl ssh-proxy carries an SSH connection for OpenSSH and is not run by hand.\n"+
+			"Connect with:  ssh root@%[1]s.admrl   (once: admrl ssh-config >> ~/.ssh/config)\n"+
+			"or:            ssh -o ProxyCommand='admrl ssh-proxy %%h' root@%[1]s\n"+
+			"For the workload, use:  admrl shell %[1]s", device)
+	}
 
 	c, err := e.authClient(ctx, *apiFlag)
 	if err != nil {
@@ -358,8 +375,10 @@ func (e *env) sshProxy(ctx context.Context, args []string) error {
 	}
 	logger := log.New(e.stderr, "admrl: ", 0)
 	open := func(c *api.Client) (*sshproxy.Session, error) {
+		src := e.ewSource(c) // the EdgeWire token is exchanged lazily, at the first renew/end
 		return sshproxy.Open(ctx, c, sshproxy.Options{
 			DeviceID: device, Mode: mode, NATSURL: *natsURL, Log: logger, Debug: *verbose,
+			Renew: src.Renew, End: src.End,
 		})
 	}
 	s, err := open(c)

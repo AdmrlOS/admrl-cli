@@ -209,8 +209,8 @@ func (e *env) runExec(ctx context.Context, f *execFlags, deviceArg string, cmd [
 
 	var es *api.ExecSession
 	issue := func(c *api.Client) sshproxy.SessionFunc {
-		return func(ctx context.Context, device, pub string) (*api.SSHSession, error) {
-			s, err := c.ExecSession(ctx, device, pub, f.debug)
+		return func(ctx context.Context, device string, k api.SessionKeys) (*api.SSHSession, error) {
+			s, err := c.ExecSession(ctx, device, k, f.debug)
 			if err != nil {
 				return nil, err
 			}
@@ -219,7 +219,7 @@ func (e *env) runExec(ctx context.Context, f *execFlags, deviceArg string, cmd [
 		}
 	}
 	attempt := func() (*sshproxy.Session, error) {
-		c, err := e.execAPIClient(ctx, f, deviceArg)
+		c, err := e.execAPIClient(ctx, &f.df, deviceArg)
 		if err != nil {
 			return nil, err
 		}
@@ -227,9 +227,10 @@ func (e *env) runExec(ctx context.Context, f *execFlags, deviceArg string, cmd [
 		if err != nil {
 			return nil, err
 		}
+		src := e.ewSource(c)
 		s, err := sshproxy.OpenWith(ctx, issue(c), sshproxy.Options{
 			DeviceID: id, Mode: mode, NATSURL: f.natsURL, Log: logger, Debug: f.verbose, Quiet: true,
-			Subjects: sshproxy.ExecSubjects,
+			Name: "exec", Target: execTarget(f.debug), Renew: src.Renew, End: src.End,
 		})
 		if api.IsStatus(err, 401) {
 			err = &reloginError{err: err, token: c.Token, base: c.BaseURL}
@@ -257,13 +258,12 @@ func (e *env) runExec(ctx context.Context, f *execFlags, deviceArg string, cmd [
 	}
 	defer s.Close()
 
-	sid := s.Credential().SessionID
-	switch {
-	case !execproto.ValidSessionID(sid):
-		return fmt.Errorf("the API returned an invalid exec session ID %q", sid)
-	case f.debug != execproto.IsDebugID(sid):
+	cred := s.Credential()
+	g, err := cred.SignedGrant.Decode()
+	if err != nil || len(g.Targets) != 1 || g.Targets[0] != execTarget(f.debug) {
 		return errors.New("the API granted a different kind of session than requested; refusing")
-	case es != nil && es.Mode != "" && (es.Mode == "debug") != f.debug:
+	}
+	if es != nil && es.Mode != "" && (es.Mode == "debug") != f.debug {
 		return fmt.Errorf("the API granted mode %q, not what was requested; refusing", es.Mode)
 	}
 	if f.debug {
@@ -341,6 +341,14 @@ func (e *env) runExec(ctx context.Context, f *execFlags, deviceArg string, cmd [
 	return &exitErr{code: execclient.ExitCode(res, err), err: err}
 }
 
+// execTarget is the EdgeWire target the device serves exec on.
+func execTarget(debug bool) string {
+	if debug {
+		return "debug"
+	}
+	return "exec"
+}
+
 // sshproxyRun connects the session's stream to the exec client.
 func sshproxyRun(ctx context.Context, s *sshproxy.Session, p execclient.Params) (execclient.Result, error) {
 	var res execclient.Result
@@ -370,11 +378,11 @@ func (r *reloginError) Unwrap() error { return r.err }
 
 // execAPIClient returns an authenticated client. Names need an organisation
 // to look up; a UUID does not.
-func (e *env) execAPIClient(ctx context.Context, f *execFlags, deviceArg string) (*api.Client, error) {
+func (e *env) execAPIClient(ctx context.Context, df *docFlags, deviceArg string) (*api.Client, error) {
 	if uuidRe.MatchString(strings.TrimSuffix(deviceArg, ".admrl")) {
-		return e.authClient(ctx, f.df.api)
+		return e.authClient(ctx, df.api)
 	}
-	return e.docClient(&f.df)
+	return e.docClient(df)
 }
 
 // terminalSize reads the size of the controlling terminal (stdout, else

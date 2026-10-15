@@ -34,7 +34,7 @@ func TestShellSIGWINCHSendsResize(t *testing.T) {
 			}
 		}
 	}
-	newExecFixture(t, wxSession, "workload", script)
+	newExecFixture(t, script)
 	stdinR, stdinW := io.Pipe()
 	defer stdinW.Close()
 	var out lockedBuf
@@ -80,7 +80,7 @@ func TestExecNonTTYForwardsSIGINT(t *testing.T) {
 			}
 		}
 	}
-	newExecFixture(t, wxSession, "workload", script)
+	newExecFixture(t, script)
 	var out lockedBuf
 	done := make(chan int, 1)
 	go func() {

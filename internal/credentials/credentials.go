@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,54 @@ type Credentials struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	// Org is the default organisation for document commands (X-Organization-ID).
 	Org string `json:"org,omitempty"`
+	// EdgeWire caches exchanged admrl_ew_ tokens (one per API + org).
+	EdgeWire []EdgeWireToken `json:"edgewire,omitempty"`
+}
+
+// EdgeWireToken is a cached EdgeWire token for one API and organisation.
+type EdgeWireToken struct {
+	API       string    `json:"api"`
+	Org       string    `json:"org"`
+	Token     string    `json:"token"`
+	ID        string    `json:"id"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func trimAPI(s string) string { return strings.TrimRight(s, "/") }
+
+// EdgeWireFor returns the cached token for api+org with more than minLeft
+// remaining at now, or nil.
+func (c *Credentials) EdgeWireFor(api, org string, now time.Time, minLeft time.Duration) *EdgeWireToken {
+	for i := range c.EdgeWire {
+		t := &c.EdgeWire[i]
+		if trimAPI(t.API) == trimAPI(api) && t.Org == org && t.Token != "" && t.ExpiresAt.Sub(now) > minLeft {
+			return t
+		}
+	}
+	return nil
+}
+
+// SetEdgeWire stores t for its api+org, replacing the previous entry and
+// dropping expired ones.
+func (c *Credentials) SetEdgeWire(t EdgeWireToken, now time.Time) {
+	keep := c.EdgeWire[:0:0]
+	for _, o := range c.EdgeWire {
+		if o.ExpiresAt.After(now) && !(trimAPI(o.API) == trimAPI(t.API) && o.Org == t.Org) {
+			keep = append(keep, o)
+		}
+	}
+	c.EdgeWire = append(keep, t)
+}
+
+// DropEdgeWire forgets the cached token for api+org.
+func (c *Credentials) DropEdgeWire(api, org string) {
+	keep := c.EdgeWire[:0:0]
+	for _, o := range c.EdgeWire {
+		if !(trimAPI(o.API) == trimAPI(api) && o.Org == org) {
+			keep = append(keep, o)
+		}
+	}
+	c.EdgeWire = keep
 }
 
 // Valid reports whether the token is still usable at now (with a minute of
@@ -50,8 +99,49 @@ func DefaultStore() (*Store, error) {
 	return &Store{Path: filepath.Join(dir, "credentials.json")}, nil
 }
 
+// lock serialises read-modify-write cycles across processes (several
+// ssh-proxy children renew and cache tokens at once). It uses its own
+// sidecar file, distinct from Lock's sign-in lock (which is held across
+// Load/Save calls and would otherwise deadlock), and not the credentials
+// file itself because Save replaces that by rename.
+func (s *Store) lock() (func(), error) {
+	dir := filepath.Dir(s.Path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return lockFile(s.Path + ".data.lock")
+}
+
+// Update runs f on the freshly loaded credentials while holding the file
+// lock, and saves them if f returns nil. Use it for every modify-and-save so
+// concurrent processes do not overwrite each other's changes.
+func (s *Store) Update(f func(*Credentials) error) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c, err := s.load()
+	if err != nil {
+		return err
+	}
+	if err := f(c); err != nil {
+		return err
+	}
+	return s.save(c)
+}
+
 // Load returns the stored login, or ErrNotSignedIn.
 func (s *Store) Load() (*Credentials, error) {
+	// A read does not need the lock to be safe (Save renames atomically), so
+	// an unwritable config dir must not stop it.
+	if unlock, err := s.lock(); err == nil {
+		defer unlock()
+	}
+	return s.load()
+}
+
+func (s *Store) load() (*Credentials, error) {
 	b, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotSignedIn
@@ -74,6 +164,15 @@ func (s *Store) Load() (*Credentials, error) {
 
 // Save writes the login atomically with mode 0600.
 func (s *Store) Save(c *Credentials) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.save(c)
+}
+
+func (s *Store) save(c *Credentials) error {
 	dir := filepath.Dir(s.Path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

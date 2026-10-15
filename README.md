@@ -39,16 +39,15 @@ ssh -o ProxyCommand='admrl ssh-proxy %h' root@<device-id>
    fleet admin, or an explicit grant), records an audit event, and returns a
    JWT valid for one hour that only allows this session's subjects on this
    device. The private key never leaves the process.
-3. **Transport.** As before: a direct path via ICE hole punching with KCP and
-   FEC on top, falling back to relaying through NATS. The stream is then
-   upgraded to a hybrid ML-KEM-768 + X25519 tunnel when the device offers it,
-   and SSH runs end to end with the device's sshd inside that.
+3. **Transport (EdgeWire).** The backend returns a signed EdgeWire grant. The
+   CLI dials the device with QUIC and hybrid post-quantum authentication,
+   directly via ICE hole punching when possible, otherwise relayed through
+   the mesh; SSH runs end to end with the device's sshd inside the stream.
+   `--direct` fails rather than relaying; `--relay` skips the direct attempt.
+   A response without a signed grant is an error: there is no other transport.
 
-A relayed session ends when its one-hour token expires, or as soon as the mesh
-connection drops (it is not resumed, because bytes in flight would be lost);
-reconnect to get a new one. Direct sessions are unaffected by the token
-expiring. If the device offers the post-quantum layer and the handshake fails,
-the session is ended rather than continued without it.
+The grant is renewed while the session runs and ended server-side when it
+closes. A session ends if the mesh connection drops (it is not resumed).
 
 ## Commands
 
@@ -57,10 +56,14 @@ the session is ended rather than continued without it.
 | `admrl login [--api URL]` | sign in (default API `https://api.admrl.co`) |
 | `admrl whoami` | show the signed-in user and expiry |
 | `admrl logout` | revoke the token and delete it locally |
-| `admrl ssh-proxy [-v] [--relay\|--direct] [--api URL] [--nats URL] [--no-login] <device>` | ProxyCommand; `<device>` is the device ID, optionally with `.admrl`. `--api` must match the API you signed in to; `--nats` overrides the mesh address (debugging) |
+| `admrl ssh-proxy [-v] [--relay\|--direct] [--api URL] [--nats URL] [--no-login] <device>` | ProxyCommand; `<device>` is the device ID, optionally with `.admrl`. `--api` must match the API you signed in to; `--nats` overrides the mesh address (debugging). Refuses (exit 2) when stdin is a terminal, pointing at `ssh root@<device>.admrl`: run by hand, the device's sshd would take the next typed line as the client banner and hang up |
 | `admrl ssh-config` | print an `~/.ssh/config` block |
 | `admrl shell [-v] [--debug] [--relay\|--direct] [--org ID] [--api URL] [--no-login] <device>` | interactive shell in the device's running workload container |
 | `admrl exec [-i] [-t] [--debug] [-v] [--relay\|--direct] [--org ID] [--api URL] [--no-login] <device> [-- cmd args...]` | run a command (or a shell) in the workload container |
+| `admrl edgewire forward [-v] [--relay\|--direct] [--preset P] [--org ID] [--api URL] [--no-login] <device> <target> <listen>` | EdgeWire: forward a local TCP address (`127.0.0.1:8080`) or unix socket to a device target, one stream per connection |
+| `admrl edgewire stdio [flags] <device> <target>` | EdgeWire: pipe stdin/stdout to a device target (ProxyCommand style) |
+| `admrl edgewire token [--ttl 1h] [--device ID]... [--target ID]...` | Print an EdgeWire token (`admrl_ew_...`, default 1h, max 24h) for programs other than the CLI. It is shown once and not cached; `forward`/`stdio` exchange and cache their own (next to the login, reused while >5 min remain) |
+| `admrl edgewire token revoke <id>` | Revoke an EdgeWire token by the id printed with it |
 | `admrl version` | print the version and commit |
 
 ### Shell and exec in the workload container
@@ -76,9 +79,8 @@ admrl shell edge-1 --debug               # images without a shell
 `<device>` is a device name or UUID (names are looked up in the current
 organisation: `--org`, `ADMRL_ORG` or `admrl use-org`; a UUID needs no
 organisation). The session runs inside the workload container like
-`kubectl exec` / `crun exec`, over the same transport as `ssh-proxy` (direct
-ICE/KCP path when possible, otherwise relayed through the mesh, inside the
-hybrid ML-KEM-768 + X25519 tunnel). Routine transport notices are shown only
+`kubectl exec` / `crun exec`, over the same EdgeWire transport as `ssh-proxy`
+(direct when possible, otherwise relayed through the mesh). Routine transport notices are shown only
 with `-v` so a command's stderr stays its own.
 
 - Permission: `workload_exec` on the device (anyone with `shell` has it).
@@ -122,7 +124,10 @@ also applies to `ssh-proxy`, so `ssh root@<device-id>.admrl` just works.
 - OpenSSH's `ConnectTimeout` may expire while you approve the sign-in; sign in
   once with `admrl login` first, or approve quickly and retry.
 
-Environment: `ADMRL_API`, `ADMRL_CONFIG_DIR`, `ADMRL_DEBUG=1` (same as `-v`).
+Environment: `ADMRL_API`, `ADMRL_CONFIG_DIR`, `ADMRL_DEBUG=1` (same as `-v`),
+`ADMRL_EDGEWIRE_TRUST` (development: a JSON file `[{kid, scope, ed25519, mldsa65}]`
+of padded base64url issuer keys that replaces the ones embedded in the binary;
+without embedded keys or this file every EdgeWire session fails closed).
 
 From the old proxy: `-device X` is now the argument, `-debug` is `-v`,
 `-no-fallback` is `--direct`, `-nats` is `--nats`. `-creds` is gone.
@@ -134,14 +139,8 @@ make test      # go test -race ./...
 make build     # ./bin/admrl
 ```
 
-`internal/pqcstream/pqc_stream.go` is a verbatim copy of the device's
-(`admiral-init/internal/pkg/pqcstream`); a test fails if they differ when the
-device checkout is next to this one (`../admiral-init`, or at
-`$ADMRL_INIT_DIR`). Without that checkout the drift test is skipped, which is
-the case in CI: run it locally with the sibling checkout before changing
-either copy. The client half lives in `client.go`.
-
-The tests in `internal/sshproxy` run the device side of the protocol (ICE
-answer, KCP dial, relay, PQC server) against an in-process NATS server. The
-full path, with authorisation, operator-mode NATS and OpenSSH, is tested from
-the backend repo: `test/sshcli` (`ADMRL_CLI_BIN=… go test -tags=integration`).
+The tests in `cmd/admrl` run a loopback EdgeWire device (the library's server)
+behind a fake API that mints grants, and `internal/edgewire` tests the client
+against the same. The full path, with authorisation, operator-mode NATS and
+OpenSSH, is tested from the backend repo: `test/sshcli`
+(`ADMRL_CLI_BIN=… go test -tags=integration`).

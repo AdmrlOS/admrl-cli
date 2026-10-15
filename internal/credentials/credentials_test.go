@@ -2,9 +2,12 @@ package credentials
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,8 +33,11 @@ func TestStore(t *testing.T) {
 	if !c.Valid(exp.Add(-2*time.Minute)) || c.Valid(exp.Add(-30*time.Second)) || (*Credentials)(nil).Valid(exp) {
 		t.Fatal("validity window")
 	}
-	if entries, _ := os.ReadDir(filepath.Dir(s.Path)); len(entries) != 1 {
-		t.Fatalf("temp files left behind: %v", entries)
+	// Only the file and its (empty) lock files may remain, no temp files.
+	for _, e := range func() []os.DirEntry { es, _ := os.ReadDir(filepath.Dir(s.Path)); return es }() {
+		if !strings.HasPrefix(e.Name(), "credentials.json") {
+			t.Fatalf("temp file left behind: %v", e.Name())
+		}
 	}
 
 	if runtime.GOOS != "windows" {
@@ -67,5 +73,42 @@ func TestDefaultStore(t *testing.T) {
 	s, err = DefaultStore()
 	if err != nil || filepath.Base(filepath.Dir(s.Path)) != "admrl" {
 		t.Fatalf("%v %v", s, err)
+	}
+}
+
+// Concurrent read-modify-write cycles (several ssh-proxy children caching
+// tokens) must not lose each other's updates.
+func TestUpdateIsAtomicAcrossWriters(t *testing.T) {
+	s := &Store{Path: filepath.Join(t.TempDir(), "credentials.json")}
+	if err := s.Save(&Credentials{API: "https://a", Token: "t", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 24
+	exp := time.Now().Add(time.Hour)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := s.Update(func(c *Credentials) error {
+				c.SetEdgeWire(EdgeWireToken{API: "https://a", Org: fmt.Sprintf("org%d", i), Token: "x", ExpiresAt: exp}, time.Now())
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	c, err := s.Load()
+	if err != nil || len(c.EdgeWire) != n {
+		t.Fatalf("%d tokens survived of %d: %v", len(c.EdgeWire), n, err)
+	}
+	// f returning an error saves nothing.
+	if err := s.Update(func(c *Credentials) error { c.Token = "changed"; return errors.New("no") }); err == nil {
+		t.Fatal("error swallowed")
+	}
+	if c, _ := s.Load(); c.Token != "t" {
+		t.Errorf("failed update was saved: %q", c.Token)
 	}
 }

@@ -1,6 +1,6 @@
 // Package execproto is the frame codec of the workload exec stream
 // (contract: workload-exec, "Stream framing"). Frames travel inside the
-// PQC (or legacy) stream in both directions:
+// EdgeWire stream in both directions:
 //
 //	type u8 | length u32 big-endian | payload[length]
 package execproto

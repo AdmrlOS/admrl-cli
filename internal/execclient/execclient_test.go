@@ -12,61 +12,34 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats-server/v2/server"
-	"github.com/qdynamicsco/admrl-cli/internal/api"
 	"github.com/qdynamicsco/admrl-cli/internal/execclient/exectest"
 	"github.com/qdynamicsco/admrl-cli/internal/execproto"
-	"github.com/qdynamicsco/admrl-cli/internal/sshproxy"
 )
 
-const (
-	devID = "6a0d8c6e-5b7f-4c41-9d0e-1a2b3c4d5e6f"
-	sid   = "wx_0123456789abcdef0123"
-)
-
-// session opens an exec session through sshproxy with the exec subjects.
-func session(t *testing.T, url string, mode sshproxy.Mode) *sshproxy.Session {
-	t.Helper()
-	issue := func(_ context.Context, device, _ string) (*api.SSHSession, error) {
-		return &api.SSHSession{JWT: "eyJ0eX...kifQ.e30.c2ln", SessionID: sid, InboxPrefix: "_INBOX." + sid,
-			DeviceID: device, NATSURLs: []string{url}, ExpiresAt: time.Now().Add(time.Hour)}, nil
-	}
-	s, err := sshproxy.OpenWith(context.Background(), issue, sshproxy.Options{
-		DeviceID: devID, Mode: mode, Subjects: sshproxy.ExecSubjects, Insecure: true,
-		STUN: []string{}, OfferTimeout: 300 * time.Millisecond, GatherTimeout: time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	return s
+// serveDevice returns the client end of a stream whose far end runs script.
+func serveDevice(script func(execproto.StartRequest, io.ReadWriter)) io.ReadWriteCloser {
+	c, d := net.Pipe()
+	go func() { defer d.Close(); exectest.Serve(script)(d) }()
+	return c
 }
 
-// exec runs p through the relay against a device running script.
-func execRelay(t *testing.T, script func(execproto.StartRequest, io.ReadWriter), p Params) (Result, error) {
+// execDevice runs p against a device running script.
+func execDevice(t *testing.T, script func(execproto.StartRequest, io.ReadWriter), p Params) (Result, error) {
 	t.Helper()
-	url := startNATS(t)
-	exectest.StartDevice(t, url, devID, script)
-	s := session(t, url, sshproxy.RelayOnly)
-	return runVia(t, s, p)
+	return runVia(t, serveDevice(script), p)
 }
 
-func runVia(t *testing.T, s *sshproxy.Session, p Params) (Result, error) {
+func runVia(t *testing.T, stream io.ReadWriteCloser, p Params) (Result, error) {
 	t.Helper()
 	var res Result
 	var rerr error
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- s.Run(context.Background(), func(stream io.ReadWriteCloser) error {
-			res, rerr = Run(context.Background(), stream, p)
-			return nil
-		})
+		defer close(done)
+		res, rerr = Run(context.Background(), stream, p)
 	}()
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("transport: %v", err)
-		}
+	case <-done:
 	case <-time.After(20 * time.Second):
 		t.Fatal("exec did not finish")
 	}
@@ -81,12 +54,12 @@ type syncBuf struct {
 func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
-// ---- tests over the relay ----
+// ---- tests over an in-memory stream ----
 
 func TestNonTTYOutputAndExitCode(t *testing.T) {
 	var out, errb syncBuf
 	var gotStart execproto.StartRequest
-	res, err := execRelay(t, func(st execproto.StartRequest, rw io.ReadWriter) {
+	res, err := execDevice(t, func(st execproto.StartRequest, rw io.ReadWriter) {
 		gotStart = st
 		exectest.Started(rw, false)
 		_ = execproto.Write(rw, execproto.TypeStdout, []byte("hello "))
@@ -118,7 +91,7 @@ func TestStdinForwardedAndEOF(t *testing.T) {
 	var out syncBuf
 	var mu sync.Mutex
 	var in bytes.Buffer
-	res, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
+	res, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, false)
 		for {
 			f, err := execproto.Read(rw)
@@ -157,7 +130,7 @@ func TestLargeStdinIsChunkedWithinMaxPayload(t *testing.T) {
 	var total int
 	var maxFrame int
 	var out syncBuf
-	res, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
+	res, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, false)
 		for {
 			f, err := execproto.Read(rw)
@@ -197,8 +170,7 @@ func TestTTYResizeAndSignalsAndStart(t *testing.T) {
 		err error
 	}
 	oc := make(chan outcome, 1)
-	url := startNATS(t)
-	exectest.StartDevice(t, url, devID, func(st execproto.StartRequest, rw io.ReadWriter) {
+	stream := serveDevice(func(st execproto.StartRequest, rw io.ReadWriter) {
 		startMu.Lock()
 		start = st
 		startMu.Unlock()
@@ -225,9 +197,8 @@ func TestTTYResizeAndSignalsAndStart(t *testing.T) {
 			}
 		}
 	})
-	s := session(t, url, sshproxy.RelayOnly)
 	go func() {
-		res, err := runVia(t, s, Params{
+		res, err := runVia(t, stream, Params{
 			Start: execproto.StartRequest{TTY: true, Rows: 40, Cols: 120, Term: "xterm-256color", Env: []string{"LANG=C.UTF-8"}},
 			Stdin: stdinR, Stdout: &out, Resize: resize, Signals: sigs,
 		})
@@ -271,7 +242,7 @@ func waitFor(t *testing.T, cond func() bool) {
 }
 
 func TestExitBySignal(t *testing.T) {
-	res, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
+	res, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, false)
 		exectest.Exit(rw, 0, 9)
 	}, Params{Start: execproto.StartRequest{Cmd: []string{"sleep", "9"}}})
@@ -296,7 +267,7 @@ func TestErrorMapping(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.code, func(t *testing.T) {
-			res, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) { exectest.ErrFrame(rw, c.code, c.msg) },
+			res, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) { exectest.ErrFrame(rw, c.code, c.msg) },
 				Params{Start: execproto.StartRequest{}})
 			var re *RemoteError
 			if !errors.As(err, &re) || re.Code() != c.code || re.Error() != c.msg {
@@ -311,7 +282,7 @@ func TestErrorMapping(t *testing.T) {
 
 func TestErrorAfterStarted(t *testing.T) {
 	var out syncBuf
-	_, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
+	_, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, true)
 		_ = execproto.Write(rw, execproto.TypeStdout, []byte("partial"))
 		exectest.ErrFrame(rw, execproto.CodeWorkloadTransition, "the workload is restarting")
@@ -323,7 +294,7 @@ func TestErrorAfterStarted(t *testing.T) {
 }
 
 func TestDeviceClosesWithoutExit(t *testing.T) {
-	res, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) { exectest.Started(rw, false) },
+	res, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) { exectest.Started(rw, false) },
 		Params{Start: execproto.StartRequest{Cmd: []string{"x"}}})
 	if err == nil || !strings.Contains(err.Error(), "ended before the command exited") || ExitCode(res, err) != 125 {
 		t.Fatalf("err=%v", err)
@@ -334,7 +305,7 @@ func TestOnStartedRunsBeforeOutput(t *testing.T) {
 	var order []string
 	var mu sync.Mutex
 	w := writerFunc(func(p []byte) { mu.Lock(); order = append(order, "out:"+string(p)); mu.Unlock() })
-	_, err := execRelay(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
+	_, err := execDevice(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, false)
 		_ = execproto.Write(rw, execproto.TypeStdout, []byte("x"))
 		exectest.Exit(rw, 0, 0)
@@ -355,44 +326,6 @@ func TestOnStartedRunsBeforeOutput(t *testing.T) {
 type writerFunc func([]byte)
 
 func (f writerFunc) Write(p []byte) (int, error) { f(p); return len(p), nil }
-
-func TestRelayRefused(t *testing.T) {
-	url := startNATS(t)
-	d := exectest.StartDevice(t, url, devID, func(execproto.StartRequest, io.ReadWriter) {})
-	d.Mu.Lock()
-	d.AnswerRelay = "ssh disabled"
-	d.Mu.Unlock()
-	s := session(t, url, sshproxy.RelayOnly)
-	err := s.Run(context.Background(), func(io.ReadWriteCloser) error { t.Error("stream opened"); return nil })
-	if err == nil || !strings.Contains(err.Error(), "ssh disabled") {
-		t.Fatalf("err=%v", err)
-	}
-}
-
-// The exec subjects bind the session in the subject, the relay request has
-// an empty body, and an unanswered direct offer falls back to the relay.
-func TestExecSubjectsAndFallback(t *testing.T) {
-	url := startNATS(t)
-	d := exectest.StartDevice(t, url, devID, func(_ execproto.StartRequest, rw io.ReadWriter) { exectest.Started(rw, false); exectest.Exit(rw, 0, 0) })
-	s := session(t, url, sshproxy.Auto)
-	res, err := runVia(t, s, Params{Start: execproto.StartRequest{Cmd: []string{"true"}}})
-	if err != nil || res.Code() != 0 {
-		t.Fatalf("%v", err)
-	}
-	select {
-	case subj := <-d.OfferSeen:
-		if subj != "cmd."+devID+".exec."+sid+".offer" {
-			t.Errorf("offer subject %q", subj)
-		}
-	default:
-		t.Error("no direct offer was made")
-	}
-	d.Mu.Lock()
-	defer d.Mu.Unlock()
-	if len(d.RelayBody) != 1 || d.RelayBody[0] != "" || d.Sessions[0] != sid {
-		t.Errorf("relay body=%q sessions=%v", d.RelayBody, d.Sessions)
-	}
-}
 
 // ---- in-memory tests (net.Pipe) ----
 
@@ -539,19 +472,4 @@ func TestResultCode(t *testing.T) {
 	if ExitCode(Result{}, errors.New("x")) != 125 {
 		t.Error("generic error code")
 	}
-}
-
-// startNATS runs an embedded NATS server and returns its URL.
-func startNATS(t *testing.T) string {
-	t.Helper()
-	s, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go s.Start()
-	if !s.ReadyForConnections(5 * time.Second) {
-		t.Fatal("nats not ready")
-	}
-	t.Cleanup(s.Shutdown)
-	return s.ClientURL()
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,11 +13,6 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/qdynamicsco/admrl-cli/internal/execclient/exectest"
 	"github.com/qdynamicsco/admrl-cli/internal/execproto"
-)
-
-const (
-	wxSession = "wx_0123456789abcdef0123"
-	wdSession = "wd_0123456789abcdef0123"
 )
 
 type lockedBuf struct {
@@ -33,27 +27,13 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 }
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
-// execFixture is a fake API plus a fake device on an embedded NATS.
-type execFixture struct {
-	api  *docAPI
-	dev  *exectest.Device
-	nats string
-}
-
-func newExecFixture(t *testing.T, session, mode string, script func(execproto.StartRequest, io.ReadWriter)) *execFixture {
+// newExecFixture is the EdgeWire fixture (fake API plus a loopback device)
+// with the device running script on exec and debug streams.
+func newExecFixture(t *testing.T, script func(execproto.StartRequest, io.ReadWriter)) *ewFixture {
 	t.Helper()
-	d := newDocAPI(t)
-	d.devicesByName()
-	url := startNATS(t)
-	dev := exectest.StartDevice(t, url, testDevice, script)
-	d.on("POST /v1/cli/workload/exec/session", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, 200, "ok", map[string]any{
-			"jwt": "eyJ0eX...kifQ.e30.c2ln", "session_id": session, "inbox_prefix": "_INBOX." + session,
-			"device_id": testDevice, "device_name": "edge-1", "nats_urls": []string{url},
-			"expires_at": time.Now().Add(time.Hour), "mode": mode,
-		})
-	})
-	return &execFixture{api: d, dev: dev, nats: url}
+	f := newEWFixture(t)
+	f.setExecScript(script)
+	return f
 }
 
 func runWith(t *testing.T, stdin io.ReadCloser, stdout io.Writer, args ...string) (int, string) {
@@ -67,7 +47,7 @@ func emptyStdin() io.ReadCloser { return io.NopCloser(strings.NewReader("")) }
 
 func TestExecNonTTYByName(t *testing.T) {
 	var start execproto.StartRequest
-	f := newExecFixture(t, wxSession, "workload", func(st execproto.StartRequest, rw io.ReadWriter) {
+	f := newExecFixture(t, func(st execproto.StartRequest, rw io.ReadWriter) {
 		start = st
 		exectest.Started(rw, false)
 		_ = execproto.Write(rw, execproto.TypeStdout, []byte("out\n"))
@@ -87,7 +67,7 @@ func TestExecNonTTYByName(t *testing.T) {
 		t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
 	}
 	body := bodyJSON(t, r.Body)
-	if body["device_id"] != testDevice || body["debug"] != false || body["pub_key"] == "" {
+	if body["device_id"] != testDevice || body["debug"] != false || body["nats_pub"] == "" {
 		t.Errorf("session request: %v", body)
 	}
 	if len(f.api.requests("GET", "/v1/devices")) != 1 {
@@ -96,7 +76,7 @@ func TestExecNonTTYByName(t *testing.T) {
 }
 
 func TestExecByUUIDNeedsNoLookupOrOrg(t *testing.T) {
-	f := newExecFixture(t, wxSession, "workload", func(_ execproto.StartRequest, rw io.ReadWriter) {
+	f := newExecFixture(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, false)
 		exectest.Exit(rw, 0, 0)
 	})
@@ -138,7 +118,7 @@ func TestExecExitCodes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			newExecFixture(t, wxSession, "workload", c.script)
+			newExecFixture(t, c.script)
 			code, errs := runWith(t, emptyStdin(), io.Discard, "exec", testDevice, "--relay", "--", "x")
 			if code != c.want || !strings.Contains(errs, c.wantErr) {
 				t.Fatalf("code=%d err=%q", code, errs)
@@ -167,7 +147,7 @@ func TestExecStdinOnlyWithI(t *testing.T) {
 			got = append(got, f.Payload...)
 		}
 	}
-	newExecFixture(t, wxSession, "workload", script)
+	newExecFixture(t, script)
 	var out lockedBuf
 	if code, e := runWith(t, io.NopCloser(strings.NewReader("data")), &out, "exec", testDevice, "--relay", "-i", "--", "cat"); code != 0 || out.String() != "got:data" {
 		t.Fatalf("-i: %d %q %s", code, out.String(), e)
@@ -180,7 +160,7 @@ func TestExecStdinOnlyWithI(t *testing.T) {
 
 func TestExecDebugMode(t *testing.T) {
 	var start execproto.StartRequest
-	f := newExecFixture(t, wdSession, "debug", func(st execproto.StartRequest, rw io.ReadWriter) {
+	f := newExecFixture(t, func(st execproto.StartRequest, rw io.ReadWriter) {
 		start = st
 		exectest.Started(rw, false)
 		exectest.Exit(rw, 0, 0)
@@ -197,27 +177,26 @@ func TestExecDebugMode(t *testing.T) {
 	}
 }
 
-func TestExecRefusesMismatchedSession(t *testing.T) {
+func TestExecRefusesMismatchedGrant(t *testing.T) {
 	for _, c := range []struct {
-		name, session, mode string
-		args                []string
+		name, mode string
+		targets    []string
+		args       []string
 	}{
-		{"workload asked, debug granted", wdSession, "debug", nil},
-		{"debug asked, workload granted", wxSession, "workload", []string{"--debug"}},
-		{"bad id", "ssh_0123456789abcdef0123", "workload", nil},
-		{"mode disagrees with id", wxSession, "debug", nil},
+		{"workload asked, debug granted", "", []string{"debug"}, nil},
+		{"debug asked, workload granted", "", []string{"exec"}, []string{"--debug"}},
+		{"two targets granted", "", []string{"exec", "debug"}, nil},
+		{"mode disagrees with the request", "debug", nil, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newExecFixture(t, c.session, c.mode, func(execproto.StartRequest, io.ReadWriter) { t.Error("session started") })
+			f := newExecFixture(t, func(execproto.StartRequest, io.ReadWriter) { t.Error("session started") })
+			f.mu.Lock()
+			f.forceTargets, f.forceMode = c.targets, c.mode
+			f.mu.Unlock()
 			args := append([]string{"exec", testDevice, "--relay"}, c.args...)
 			code, errs := runWith(t, emptyStdin(), io.Discard, append(args, "--", "x")...)
 			if code != 1 || !strings.Contains(errs, "admrl:") {
 				t.Fatalf("code=%d %s", code, errs)
-			}
-			f.dev.Mu.Lock()
-			defer f.dev.Mu.Unlock()
-			if len(f.dev.Sessions) != 0 {
-				t.Error("the relay was contacted")
 			}
 		})
 	}
@@ -342,7 +321,7 @@ func ttyDevice(start *execproto.StartRequest, mu *sync.Mutex) func(execproto.Sta
 func TestShellTTYRawModeAndRestore(t *testing.T) {
 	var start execproto.StartRequest
 	var mu sync.Mutex
-	newExecFixture(t, wxSession, "workload", ttyDevice(&start, &mu))
+	newExecFixture(t, ttyDevice(&start, &mu))
 	stdinR, stdinW := io.Pipe()
 	defer stdinW.Close()
 	var out lockedBuf
@@ -375,7 +354,7 @@ func TestShellTTYRawModeAndRestore(t *testing.T) {
 func TestShellRestoresOnRemoteError(t *testing.T) {
 	var start execproto.StartRequest
 	var mu sync.Mutex
-	newExecFixture(t, wxSession, "workload", ttyDevice(&start, &mu))
+	newExecFixture(t, ttyDevice(&start, &mu))
 	stdinR, stdinW := io.Pipe()
 	defer stdinW.Close()
 	var out lockedBuf
@@ -397,7 +376,7 @@ func TestShellRestoresOnRemoteError(t *testing.T) {
 func TestShellRestoresOnPanic(t *testing.T) {
 	var start execproto.StartRequest
 	var mu sync.Mutex
-	newExecFixture(t, wxSession, "workload", ttyDevice(&start, &mu))
+	newExecFixture(t, ttyDevice(&start, &mu))
 	stdinR, stdinW := io.Pipe()
 	defer stdinW.Close()
 	ft := &fakeTerm{in: stdinR, rows: 24, cols: 80}
@@ -429,7 +408,7 @@ func (p *panicWriter) Write(b []byte) (int, error) {
 func TestShellRawModeFailureIsNotFatal(t *testing.T) {
 	var start execproto.StartRequest
 	var mu sync.Mutex
-	newExecFixture(t, wxSession, "workload", ttyDevice(&start, &mu))
+	newExecFixture(t, ttyDevice(&start, &mu))
 	stdinR, stdinW := io.Pipe()
 	defer stdinW.Close()
 	var out lockedBuf
