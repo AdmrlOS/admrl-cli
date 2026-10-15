@@ -5,6 +5,12 @@ Command-line tool for [Admiral](https://admrl.co). It replaces the standalone
 the Admiral mesh with your own portal login, with no shared NATS credentials
 on your machine.
 
+Host SSH is restricted to platform admins, in addition to the existing
+paired-device shell, account/fleet and support-consent checks. Support membership
+alone does not suffice; platform admin does not bypass paired-device permissions.
+The unpaired CLI SSH exception is also platform-admin-only. Workload exec is a
+separate application with its own `workload_exec` permission.
+
 The portal decides who may open the *transport* to a device. The device's
 sshd still authenticates you with its own `authorized_keys`: the public keys
 you register under Account > SSH keys in the portal are delivered to every
@@ -35,8 +41,8 @@ ssh -o ProxyCommand='admrl ssh-proxy %h' root@<device-id>
    The server keeps only its hash.
 2. **Per-session credential.** Each `ssh` runs `admrl ssh-proxy`, which makes a
    fresh NATS key pair and exchanges the day token for a session token. The
-   backend checks that you have the `shell` relation on the device (device or
-   fleet admin, or an explicit grant), records an audit event, and returns a
+   backend requires platform-admin authorization plus the existing paired-device
+   `shell`, account/fleet and support-consent checks, records an audit event, and returns a
    JWT valid for one hour that only allows this session's subjects on this
    device. The private key never leaves the process.
 3. **Transport (EdgeWire).** The backend returns a signed EdgeWire grant. The
@@ -66,6 +72,38 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl edgewire token revoke <id>` | Revoke an EdgeWire token by the id printed with it |
 | `admrl version` | print the version and commit |
 
+### Named workload forwarding and grant upgrades
+
+Customer `edgewire forward` and `edgewire stdio` require a signed v2
+`workload-forward` grant. Targets are names in the workload configuration,
+not host addresses or published host ports. For example, a configuration's
+`spec` can contain:
+
+```yaml
+edgewire:
+  services:
+    - name: web
+      protocol: tcp
+      port: 8080
+```
+
+`admrl edgewire forward edge-1 web 127.0.0.1:8080` listens on the **CLI
+machine** and requests container port 8080. It does not expose a host service.
+Save this as `Configuration.spec.edgewire.services` and apply through the normal
+Configuration version/render and fleet rollout/pin workflow. No host-published
+port or retired per-device targets API is needed. Device-side namespace isolation
+and workload-lifecycle enforcement are implemented in the coordinated agent
+source; availability depends on the staged device/backend/CLI release. Missing
+or unsupported providers and absent/replaced workloads fail closed. The CLI never
+falls back to v1 customer grants or host forwarding.
+
+SSH, exec and debug pin `admin-ssh`, `workload-exec` and `admin-debug`
+respectively, at dial and renewal. During the staged upgrade only these
+existing rescue handlers explicitly accept matching signed v1 rescue grants;
+there is no global v1 switch. The command selects the application, never an
+unsigned response mode. Renewals cannot change version or application; obtain
+a new session to move from v1 to v2.
+
 ### Shell and exec in the workload container
 
 ```sh
@@ -93,8 +131,9 @@ with `-v` so a command's stderr stays its own.
   reaches the remote process. Without one, SIGINT, SIGTERM and SIGHUP are
   forwarded to the remote process; a second signal abandons the session.
 - `--debug` runs a **host** busybox shell entered into the container's
-  namespaces, for images that have no shell. It is host-level access and needs
-  the `shell` permission, not just `workload_exec`.
+  namespaces, for images that have no shell. It is privileged host-level access
+  and requires platform admin plus the existing paired-device `shell`, account,
+  fleet and support-consent checks, not just `workload_exec` or support membership.
 - Exit codes: the command's own code; `128+N` if it was killed by signal N;
   `127` when the container has no shell (`no_shell`); `125` for any other
   failure of the session itself (no workload, workload restarting, busy,
@@ -126,8 +165,11 @@ also applies to `ssh-proxy`, so `ssh root@<device-id>.admrl` just works.
 
 Environment: `ADMRL_API`, `ADMRL_CONFIG_DIR`, `ADMRL_DEBUG=1` (same as `-v`),
 `ADMRL_EDGEWIRE_TRUST` (development: a JSON file `[{kid, scope, ed25519, mldsa65}]`
-of padded base64url issuer keys that replaces the ones embedded in the binary;
-without embedded keys or this file every EdgeWire session fails closed).
+of padded base64url issuer public keys that replaces the ones embedded in the
+binary for development/private installations). Production issuer public roots
+are embedded; normal users do not need an override file. An empty or invalid
+override fails closed rather than falling back to the embedded roots. Grant
+issuer trust is separate from SSH `known_hosts` and sshd authentication.
 
 From the old proxy: `-device X` is now the argument, `-debug` is `-v`,
 `-no-fallback` is `--direct`, `-nats` is `--nats`. `-creds` is gone.

@@ -3,7 +3,7 @@ module github.com/qdynamicsco/admrl-cli
 go 1.27.2
 
 require (
-	github.com/AdmrlOS/edgewire v0.1.0
+	github.com/AdmrlOS/edgewire v0.2.0
 	github.com/nats-io/nats-server/v2 v2.15.1
 	github.com/nats-io/nats.go v1.54.0
 	github.com/nats-io/nkeys v0.4.16

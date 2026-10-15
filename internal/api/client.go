@@ -315,11 +315,25 @@ type sessionRequest struct {
 	Debug     *bool      `json:"debug,omitempty"`
 }
 
+// remoteSessionRequest is the body of POST /v1/cli/ssh/session and
+// /v1/cli/workload/exec/session. The backend decodes it with unknown fields
+// disallowed, so it carries exactly device_id, pub_key (the session's NATS
+// user key), client_pub (the EdgeWire key, required) and, for exec, debug.
+// There is no targets or preset: the route fixes the target. Both routes are
+// EdgeWire-only. The dedicated /v1/cli/edgewire/session route keeps
+// sessionRequest.
+type remoteSessionRequest struct {
+	DeviceID  string     `json:"device_id"`
+	PubKey    string     `json:"pub_key"`
+	ClientPub *clientPub `json:"client_pub"`
+	Debug     *bool      `json:"debug,omitempty"`
+}
+
 // SSHSession exchanges the CLI token for one session on deviceID, bound to
 // the caller's ephemeral keys.
 func (c *Client) SSHSession(ctx context.Context, deviceID string, k SessionKeys) (*SSHSession, error) {
 	var out SSHSession
-	req := sessionRequest{DeviceID: deviceID, NATSPub: k.NATS, ClientPub: newClientPub(k.Client), Targets: []string{"ssh"}}
+	req := remoteSessionRequest{DeviceID: deviceID, PubKey: k.NATS, ClientPub: newClientPub(k.Client)}
 	if err := c.do(ctx, http.MethodPost, "/v1/cli/ssh/session", req, &out); err != nil {
 		return nil, err
 	}
@@ -412,11 +426,7 @@ type ExecSession struct {
 // busybox shell entered into the container's namespaces (needs `shell`).
 func (c *Client) ExecSession(ctx context.Context, deviceID string, k SessionKeys, debug bool) (*ExecSession, error) {
 	var out ExecSession
-	target := "exec"
-	if debug {
-		target = "debug"
-	}
-	body := sessionRequest{DeviceID: deviceID, NATSPub: k.NATS, ClientPub: newClientPub(k.Client), Targets: []string{target}, Debug: &debug}
+	body := remoteSessionRequest{DeviceID: deviceID, PubKey: k.NATS, ClientPub: newClientPub(k.Client), Debug: &debug}
 	if err := c.do(ctx, http.MethodPost, "/v1/cli/workload/exec/session", body, &out); err != nil {
 		return nil, err
 	}

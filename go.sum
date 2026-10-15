@@ -1,5 +1,7 @@
 github.com/AdmrlOS/edgewire v0.1.0 h1:eojiIeQEx1qLdqXJ+mSiRyVVNQrvvhxZtDnuhKec8jg=
 github.com/AdmrlOS/edgewire v0.1.0/go.mod h1:IwP9gMvjUWmMpNkTyQFzXOrLvWZ9X6cFFtWQqUEkVQ0=
+github.com/AdmrlOS/edgewire v0.2.0 h1:rL7XL1hjHu9Zb4zdDdL92VrHcbb8In14waH0BvI+PL4=
+github.com/AdmrlOS/edgewire v0.2.0/go.mod h1:IwP9gMvjUWmMpNkTyQFzXOrLvWZ9X6cFFtWQqUEkVQ0=
 github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op h1:1BOWQJweNyvZMlpAHXGLiZQn9S+QXGcz3xh94lC0w6E=
 github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op/go.mod h1:FQyySiasQQM8735Ddel3MRojmy4dA1IqCeyJ5jmPMbI=
 github.com/fxamacker/cbor/v2 v2.9.6 h1:NHZPxuUjJXQjX9itA785y/5NKSlI4HQ+S7noZsmI7hs=

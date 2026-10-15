@@ -23,8 +23,8 @@ const trustEnv = "ADMRL_EDGEWIRE_TRUST"
 var ErrNoTrust = errors.New("EdgeWire issuer keys are not embedded in this build")
 
 // trustJSON is the issuer key set, JSON [{kid, scope, ed25519, mldsa65}] with
-// padded base64url keys (the format the backend serves). Release builds
-// replace trust.json with the production keys.
+// padded base64url public keys (the format the backend serves). Production
+// standard/rescue roots are embedded; private-install overrides replace them.
 //
 //go:embed trust.json
 var trustJSON []byte

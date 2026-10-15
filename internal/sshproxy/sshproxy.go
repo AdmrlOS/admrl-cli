@@ -250,14 +250,32 @@ func (s *Session) Run(ctx context.Context, fn StreamFunc) error {
 func (s *Session) EdgeWire(ctx context.Context) (*edgewire.Conn, error) {
 	o := &s.opts
 	scope := grant.ScopeRescue
+	application := grant.ApplicationAdminSSH
+	if o.Target == "exec" {
+		application = grant.ApplicationWorkloadExec
+	} else if o.Target == "debug" {
+		application = grant.ApplicationAdminDebug
+	} else if o.Target != "" && o.Target != "ssh" && !o.Standard {
+		return nil, fmt.Errorf("unsupported rescue target %q", o.Target)
+	}
+	// These are the existing approved rescue commands, not an API hint.
+	compatibility := grant.CompatibilityPolicy{LegacyRescueApplication: application}
 	if o.Standard {
 		scope = grant.ScopeStandard
+		application = grant.ApplicationWorkloadForward
+		compatibility = grant.CompatibilityPolicy{}
 	}
-	return edgewire.Dial(ctx, s.nc, s.cred, edgewire.Options{
+	c, err := edgewire.Dial(ctx, s.nc, s.cred, edgewire.Options{
 		Key: s.key, DirectOnly: o.Mode == DirectOnly, RelayOnly: o.Mode == RelayOnly,
-		Device: o.DeviceID, Scope: scope, Trust: o.Trust, NATSPub: s.natsPub,
+		Device: o.DeviceID, Scope: scope, Application: application, Compatibility: compatibility, Trust: o.Trust, NATSPub: s.natsPub,
 		Renew: o.Renew, Log: o.Log, Debug: o.Debug, Quiet: o.Quiet, IncludeLoopback: o.Loopback,
 	})
+	if err == nil {
+		// Retain verified tenancy for Close, including legacy rescue payloads
+		// that the API's strict v2-only convenience decoder cannot decode.
+		s.cred.Org = c.Grant().Org
+	}
+	return c, err
 }
 
 func (s *Session) runEdgeWire(ctx context.Context, fn StreamFunc) error {

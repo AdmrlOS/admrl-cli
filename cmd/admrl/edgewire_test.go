@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -38,6 +39,7 @@ type ewFixture struct {
 	execScript   func(execproto.StartRequest, io.ReadWriter)
 	forceTargets []string // grant these targets instead of the requested ones
 	forceMode    string   // report this mode instead of the granted target's
+	legacyRescue bool     // model the deployed v1 rescue issuer
 }
 
 // setExecScript sets what the fake device does on an exec/debug stream.
@@ -81,7 +83,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 	}
 
 	// One issuer per scope, as in production; the CLI trusts them through
-	// ADMRL_EDGEWIRE_TRUST (no real keys are embedded in test builds).
+	// ADMRL_EDGEWIRE_TRUST (test issuers replace the embedded production roots).
 	issuers := map[string]*grant.Issuer{}
 	trust := grant.NewTrustStore()
 	var keyFile []map[string]string
@@ -101,20 +103,57 @@ func newEWFixture(t *testing.T) *ewFixture {
 	}
 	t.Setenv("ADMRL_EDGEWIRE_TRUST", kp)
 	devKey := mustv(identity.Generate())
-	session := func(scope string, isExec bool) http.HandlerFunc {
+	session := func(scope, kind string) http.HandlerFunc {
+		isExec := kind == "exec"
 		return func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				Targets   []string `json:"targets"`
-				ClientPub *struct {
-					Ed25519 string `json:"ed25519"`
-					MLDSA65 string `json:"mldsa65"`
-				} `json:"client_pub"`
+			type clientPubJSON struct {
+				Ed25519 string `json:"ed25519"`
+				MLDSA65 string `json:"mldsa65"`
 			}
 			// docAPI has already drained r.Body; its record is the last request.
 			d.mu.Lock()
 			raw := []byte(d.reqs[len(d.reqs)-1].Body)
 			d.mu.Unlock()
-			_ = json.Unmarshal(raw, &body)
+			var body struct {
+				Targets   []string       `json:"targets"`
+				ClientPub *clientPubJSON `json:"client_pub"`
+			}
+			switch kind {
+			case "ssh", "exec":
+				// The backend's cliSSHRequest/cliExecRequest, decoded strictly
+				// (decodeCLIBody): any extra field, such as targets, is a 400.
+				var strict struct {
+					DeviceID  string         `json:"device_id"`
+					PubKey    string         `json:"pub_key"`
+					Debug     bool           `json:"debug"`
+					ClientPub *clientPubJSON `json:"client_pub"`
+					NATSPub   string         `json:"nats_pub"`
+				}
+				dec := json.NewDecoder(bytes.NewReader(raw))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&strict); err != nil {
+					reply(w, 400, "invalid request body", nil)
+					return
+				}
+				if kind == "ssh" && (strict.Debug || bytes.Contains(raw, []byte(`"debug"`))) {
+					reply(w, 400, "invalid request body", nil)
+					return
+				}
+				if strict.PubKey == "" || strict.DeviceID == "" {
+					reply(w, 400, "device_id must be a device UUID, pub_key a valid session public key", nil)
+					return
+				}
+				body.ClientPub = strict.ClientPub
+				body.Targets = []string{"ssh"}
+				if kind == "exec" {
+					body.Targets = []string{"exec"}
+					if strict.Debug {
+						body.Targets = []string{"debug"}
+					}
+				}
+			default:
+				_ = json.Unmarshal(raw, &body)
+			}
 			var all map[string]any
 			_ = json.Unmarshal(raw, &all)
 			select {
@@ -136,6 +175,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 				granted = f.forceTargets
 			}
 			mode := f.forceMode
+			legacy := f.legacyRescue
 			f.mu.Unlock()
 			if mode == "" && len(granted) == 1 && granted[0] == "debug" {
 				mode = "debug"
@@ -148,12 +188,29 @@ func newEWFixture(t *testing.T) *ewFixture {
 				preset = grant.PresetRescue
 			}
 			g := &grant.Grant{
-				V: 1, SID: mustv(grant.NewSID("ew")), Org: testOrg, Dev: testDevice, Principal: "user:u1", Scope: scope,
+				V: grant.VersionApplication, Application: grant.ApplicationWorkloadForward, SID: mustv(grant.NewSID("ew")), Org: testOrg, Dev: testDevice, Principal: "user:u1", Scope: scope,
 				ClientPub: cpub, DevicePub: devKey.Public(), Targets: granted, Paths: grant.Paths{NATS: true},
 				ICEServers: []grant.ICEServer{}, Preset: preset, Limits: grant.Limits{Streams: 16},
 				NBF: now.Add(-time.Minute).Unix(), EXP: now.Add(10 * time.Minute).Unix(),
 			}
+			if scope == grant.ScopeRescue {
+				app, prefix := grant.ApplicationAdminSSH, "ssh"
+				if len(granted) == 1 && granted[0] == "exec" {
+					app, prefix = grant.ApplicationWorkloadExec, "wx"
+				} else if len(granted) == 1 && granted[0] == "debug" {
+					app, prefix = grant.ApplicationAdminDebug, "wd"
+				}
+				g.Application, g.SID = app, mustv(grant.NewSID(prefix))
+			}
 			sg := mustv(issuers[scope].Sign(g))
+			policy := grant.CompatibilityPolicy{}
+			if legacy && scope == grant.ScopeRescue {
+				policy.LegacyRescueApplication = g.Application
+				g.V, g.Application = 1, ""
+				raw := mustv(grant.Marshal(g))
+				signature := mustv(issuers[scope].Key.Sign(append([]byte(grant.Domain), raw...)))
+				sg = grant.SignedGrant{KID: issuers[scope].KID, Grant: raw, SigEd: signature.Ed25519, SigMLDSA: signature.MLDSA65}
+			}
 			sig, err := signal.NewNATS(nc, signal.SideDevice, g.Dev, g.SID)
 			if err != nil {
 				t.Error(err)
@@ -161,7 +218,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 			}
 			answer := make(chan signal.ICEInfo, 1)
 			go func() {
-				s, err := server.Accept(context.Background(), sg, sig, targets, server.Options{Trust: trust, Key: devKey, IncludeLoopback: true,
+				s, err := server.Accept(context.Background(), sg, sig, targets, server.Options{Trust: trust, Key: devKey, Compatibility: policy, IncludeLoopback: true,
 					Answer: func(i signal.ICEInfo) error { answer <- i; return nil }})
 				if err == nil {
 					t.Cleanup(func() { s.Close(0, "") })
@@ -194,9 +251,9 @@ func newEWFixture(t *testing.T) *ewFixture {
 			h(w, r)
 		}
 	}
-	d.on("POST /v1/cli/ssh/session", session(grant.ScopeRescue, false))
-	d.on("POST /v1/cli/workload/exec/session", session(grant.ScopeRescue, true))
-	d.on("POST /v1/cli/edgewire/session", needEW(session(grant.ScopeStandard, false)))
+	d.on("POST /v1/cli/ssh/session", session(grant.ScopeRescue, "ssh"))
+	d.on("POST /v1/cli/workload/exec/session", session(grant.ScopeRescue, "exec"))
+	d.on("POST /v1/cli/edgewire/session", needEW(session(grant.ScopeStandard, "ew")))
 	f.exchanges = d.exchangeRoute(t)
 	return f
 }
@@ -402,7 +459,7 @@ func TestSSHProxyOverEdgeWire(t *testing.T) {
 		t.Errorf("code %d", code)
 	}
 	b := f.body(t)
-	if ts, _ := b["targets"].([]any); len(ts) != 1 || ts[0] != "ssh" || b["client_pub"] == nil {
+	if _, has := b["targets"]; has || b["pub_key"] == "" || b["pub_key"] == nil || b["nats_pub"] != nil || b["client_pub"] == nil {
 		t.Errorf("request %v", b)
 	}
 }
@@ -411,10 +468,8 @@ func TestExecOverEdgeWire(t *testing.T) {
 	for _, debug := range []bool{false, true} {
 		f := newEWFixture(t)
 		args := []string{"exec", "edge-1", "--relay", "--", "ls"}
-		want := "exec"
 		if debug {
 			args = []string{"exec", "edge-1", "--relay", "--debug", "--", "ls"}
-			want = "debug"
 		}
 		var out lockedBuf
 		code, errs := runWith(t, emptyStdin(), &out, args...)
@@ -422,7 +477,7 @@ func TestExecOverEdgeWire(t *testing.T) {
 			t.Fatalf("debug=%v code=%d out=%q err=%q", debug, code, out.String(), errs)
 		}
 		b := f.body(t)
-		if ts, _ := b["targets"].([]any); len(ts) != 1 || ts[0] != want || b["client_pub"] == nil {
+		if _, has := b["targets"]; has || b["pub_key"] == nil || b["nats_pub"] != nil || b["debug"] != debug || b["client_pub"] == nil {
 			t.Errorf("request %v", b)
 		}
 	}

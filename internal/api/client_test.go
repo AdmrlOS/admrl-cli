@@ -134,7 +134,7 @@ func TestExecSession(t *testing.T) {
 	if err != nil || s.Mode != "debug" || s.SessionID != "wd_0123456789abcdef0123" || s.InboxPrefix != "_INBOX.wd" || s.NATSURLs[0] != "tls://hub" || s.DeviceName != "edge" {
 		t.Fatalf("%+v %v", s, err)
 	}
-	if got["nats_pub"] != "UKEY" || got["pub_key"] != nil || got["client_pub"] == nil || got["debug"] != true || got["device_id"] != "dev" {
+	if got["pub_key"] != "UKEY" || got["nats_pub"] != nil || got["targets"] != nil || got["client_pub"] == nil || got["debug"] != true || got["device_id"] != "dev" {
 		t.Errorf("body=%v", got)
 	}
 	if _, err := c.ExecSession(context.Background(), "forbidden", SessionKeys{NATS: "UKEY"}, false); !IsStatus(err, 403) {
@@ -279,8 +279,8 @@ func TestSessionOrgFromGrantWhenAbsent(t *testing.T) {
 	now := time.Now()
 	sid, _ := grant.NewSID("ew")
 	g := &grant.Grant{
-		V: 1, SID: sid, Org: "11111111-1111-4111-8111-111111111111", Dev: "22222222-2222-4222-8222-222222222222", Principal: "user:a", Scope: grant.ScopeStandard,
-		ClientPub: ck.Public(), DevicePub: dk.Public(), Targets: []string{"ssh"}, Paths: grant.Paths{NATS: true},
+		V: grant.VersionApplication, Application: grant.ApplicationWorkloadForward, SID: sid, Org: "11111111-1111-4111-8111-111111111111", Dev: "22222222-2222-4222-8222-222222222222", Principal: "user:a", Scope: grant.ScopeStandard,
+		ClientPub: ck.Public(), DevicePub: dk.Public(), Targets: []string{"web"}, Paths: grant.Paths{NATS: true},
 		ICEServers: []grant.ICEServer{}, Preset: grant.PresetDefault, Limits: grant.Limits{Streams: 16},
 		NBF: now.Add(-time.Minute).Unix(), EXP: now.Add(10 * time.Minute).Unix(),
 	}

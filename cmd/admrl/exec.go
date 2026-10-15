@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/AdmrlOS/edgewire/grant"
 	"github.com/qdynamicsco/admrl-cli/internal/api"
 	"github.com/qdynamicsco/admrl-cli/internal/execclient"
 	"github.com/qdynamicsco/admrl-cli/internal/execproto"
@@ -259,7 +260,13 @@ func (e *env) runExec(ctx context.Context, f *execFlags, deviceArg string, cmd [
 	defer s.Close()
 
 	cred := s.Credential()
-	g, err := cred.SignedGrant.Decode()
+	application := grant.ApplicationWorkloadExec
+	if f.debug {
+		application = grant.ApplicationAdminDebug
+	}
+	// This preflight is not authorization: Dial verifies the signature and
+	// pins the same command-selected application before opening any stream.
+	g, err := cred.SignedGrant.DecodeWithPolicy(grant.CompatibilityPolicy{LegacyRescueApplication: application})
 	if err != nil || len(g.Targets) != 1 || g.Targets[0] != execTarget(f.debug) {
 		return errors.New("the API granted a different kind of session than requested; refusing")
 	}

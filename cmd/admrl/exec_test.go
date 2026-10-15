@@ -67,7 +67,7 @@ func TestExecNonTTYByName(t *testing.T) {
 		t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
 	}
 	body := bodyJSON(t, r.Body)
-	if body["device_id"] != testDevice || body["debug"] != false || body["nats_pub"] == "" {
+	if body["device_id"] != testDevice || body["debug"] != false || body["pub_key"] == "" || body["pub_key"] == nil || body["nats_pub"] != nil || body["targets"] != nil {
 		t.Errorf("session request: %v", body)
 	}
 	if len(f.api.requests("GET", "/v1/devices")) != 1 {

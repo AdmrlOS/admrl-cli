@@ -58,26 +58,37 @@ type rig struct {
 	authed chan struct{}
 }
 
-// newRig echoes on the "ssh" target. mod edits the grant before signing.
+// newRig echoes on a configured "web" service. mod edits the grant before signing.
 func newRig(t *testing.T, mod func(*grant.Grant)) *rig {
+	return newRigVersion(t, mod, false)
+}
+
+func newRigVersion(t *testing.T, mod func(*grant.Grant), legacy bool) *rig {
 	t.Helper()
 	ck, dk := must(identity.Generate()), must(identity.Generate())
 	iss := grant.NewIssuer(must(identity.Generate()))
 	trust := grant.NewTrustStore()
-	if err := trust.Add(iss.KID, grant.ScopeStandard, iss.Key.Public()); err != nil {
-		t.Fatal(err)
-	}
+
 	now := time.Now()
 	g := &grant.Grant{
-		V: 1, SID: must(grant.NewSID("ew")), Org: org, Dev: dev, Principal: "user:alice", Scope: grant.ScopeStandard,
-		ClientPub: ck.Public(), DevicePub: dk.Public(), Targets: []string{"ssh"}, Paths: grant.Paths{NATS: true},
+		V: grant.VersionApplication, Application: grant.ApplicationWorkloadForward, SID: must(grant.NewSID("ew")), Org: org, Dev: dev, Principal: "user:alice", Scope: grant.ScopeStandard,
+		ClientPub: ck.Public(), DevicePub: dk.Public(), Targets: []string{"web"}, Paths: grant.Paths{NATS: true},
 		ICEServers: []grant.ICEServer{}, Preset: grant.PresetDefault, Limits: grant.Limits{Streams: 16},
 		NBF: now.Add(-time.Minute).Unix(), EXP: now.Add(14 * time.Minute).Unix(),
 	}
 	if mod != nil {
 		mod(g)
 	}
-	sg := must(iss.Sign(g))
+	if err := trust.Add(iss.KID, g.Scope, iss.Key.Public()); err != nil {
+		t.Fatal(err)
+	}
+	application := g.Application
+	policy := grant.CompatibilityPolicy{}
+	if legacy {
+		policy.LegacyRescueApplication = application
+		g.V, g.Application = 1, ""
+	}
+	sg := signFixture(t, iss, g)
 
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -99,8 +110,8 @@ func newRig(t *testing.T, mod func(*grant.Grant)) *rig {
 	authed := make(chan struct{})
 	go func() {
 		s, err := server.Accept(context.Background(), sg, ds,
-			forward.Targets{"ssh": {ID: "ssh", Kind: forward.KindTCP, Address: echo.Addr().String()}},
-			server.Options{Trust: trust, Key: dk, IncludeLoopback: true, Answer: func(i signal.ICEInfo) error { answer <- i; return nil }})
+			forward.Targets{g.Targets[0]: {ID: g.Targets[0], Kind: forward.KindTCP, Address: echo.Addr().String()}},
+			server.Options{Trust: trust, Key: dk, Application: application, Compatibility: policy, IncludeLoopback: true, Answer: func(i signal.ICEInfo) error { answer <- i; return nil }})
 		if err == nil {
 			close(authed)
 			t.Cleanup(func() { s.Close(0, "") })
@@ -110,7 +121,7 @@ func newRig(t *testing.T, mod func(*grant.Grant)) *rig {
 	lb := &syncBuf{}
 	return &rig{
 		cred:  &api.SSHSession{SessionID: g.SID, DeviceID: dev, SignedGrant: &sg, DeviceICE: &ice},
-		opts:  Options{Key: ck, Trust: trust, Device: dev, Scope: grant.ScopeStandard, Signaler: cs, IncludeLoopback: true, Log: log.New(lb, "", 0), Debug: true},
+		opts:  Options{Key: ck, Trust: trust, Device: dev, Scope: g.Scope, Application: application, Compatibility: policy, Signaler: cs, IncludeLoopback: true, Log: log.New(lb, "", 0), Debug: true},
 		log:   lb,
 		trust: trust, authed: authed,
 		issue: iss,
@@ -153,7 +164,7 @@ func TestDialDirectAndStream(t *testing.T) {
 	if k := c.Path().Kind; k != path.Direct {
 		t.Fatalf("path %v", k)
 	}
-	roundTrip(t, c, "ssh")
+	roundTrip(t, c, "web")
 	if !strings.Contains(r.log.String(), "direct path") {
 		t.Errorf("log %q", r.log.String())
 	}
@@ -174,7 +185,7 @@ func TestRelayOnlyUsesNATSPath(t *testing.T) {
 	if k := c.Path().Kind; k != path.NATS {
 		t.Fatalf("path %v", k)
 	}
-	roundTrip(t, c, "ssh")
+	roundTrip(t, c, "web")
 	if !strings.Contains(r.log.String(), "relaying through the mesh") {
 		t.Errorf("log %q", r.log.String())
 	}
@@ -260,7 +271,7 @@ func TestRenewsAtTwoThirds(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	roundTrip(t, c, "ssh")
+	roundTrip(t, c, "web")
 }
 
 func TestRenewFailureIsLoggedAndRetried(t *testing.T) {
@@ -326,7 +337,7 @@ func TestDirectOnlyStillConnectsDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Stop()
-	roundTrip(t, c, "ssh")
+	roundTrip(t, c, "web")
 }
 
 func TestGrantChecks(t *testing.T) {
@@ -380,7 +391,11 @@ func TestGrantChecks(t *testing.T) {
 }
 
 func TestDialFailsClosedWithoutTrust(t *testing.T) {
-	t.Setenv(trustEnv, "")
+	p := filepath.Join(t.TempDir(), "empty-trust.json")
+	if err := os.WriteFile(p, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(trustEnv, p)
 	r := newRig(t, nil)
 	r.opts.Trust = nil
 	_, err := Dial(context.Background(), nil, r.cred, r.opts)
@@ -429,9 +444,48 @@ func TestParseTrust(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	// The shipped placeholder must fail closed until real keys are embedded.
-	if _, err := ParseTrust(trustJSON); !errors.Is(err, ErrNoTrust) {
-		t.Errorf("embedded placeholder: %v", err)
+}
+
+func TestEmbeddedProductionTrust(t *testing.T) {
+	t.Setenv(trustEnv, "")
+	if _, err := LoadTrust(); err != nil {
+		t.Fatalf("normal builds must load embedded issuer trust without an override: %v", err)
+	}
+	var entries []map[string]string
+	if err := json.Unmarshal(trustJSON, &entries); err != nil {
+		t.Fatal(err)
+	}
+	approved := map[string]string{
+		"caf357dec4f8ad36": grant.ScopeStandard,
+		"b839f7eea346fa81": grant.ScopeRescue,
+	}
+	seen := make(map[string]bool)
+	for _, entry := range entries {
+		if len(entry) != 4 {
+			t.Fatal("embedded trust must contain only public kid/scope/ed25519/mldsa65 fields")
+		}
+		for _, field := range []string{"kid", "scope", "ed25519", "mldsa65"} {
+			if entry[field] == "" {
+				t.Fatalf("missing public trust field %s", field)
+			}
+		}
+		if seen[entry["kid"]] {
+			t.Fatal("duplicate embedded issuer KID")
+		}
+		seen[entry["kid"]] = true
+		pub, err := identity.ParseB64(entry["ed25519"], entry["mldsa65"])
+		if err != nil || grant.KID(pub) != entry["kid"] {
+			t.Fatalf("invalid embedded public root: %v", err)
+		}
+		if scope, ok := approved[entry["kid"]]; ok {
+			if scope != entry["scope"] {
+				t.Fatalf("approved root has wrong scope: %s", entry["kid"])
+			}
+			delete(approved, entry["kid"])
+		}
+	}
+	if len(approved) != 0 {
+		t.Fatalf("approved standard/rescue production roots missing: %v", approved)
 	}
 }
 

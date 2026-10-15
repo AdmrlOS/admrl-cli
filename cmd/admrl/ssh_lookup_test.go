@@ -48,7 +48,7 @@ func TestSSHProxyUUIDUsesSessionWithoutTenantLookup(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
-				if body["device_id"] != deviceID || !nkeys.IsValidPublicUserKey(fmt.Sprint(body["nats_pub"])) || body["client_pub"] == nil {
+				if body["device_id"] != deviceID || !nkeys.IsValidPublicUserKey(fmt.Sprint(body["pub_key"])) || body["nats_pub"] != nil || body["targets"] != nil || body["client_pub"] == nil {
 					t.Errorf("invalid session body: %+v", body)
 				}
 				// A successful grant deliberately stops before NATS dialing;

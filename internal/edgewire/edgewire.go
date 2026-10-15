@@ -53,6 +53,11 @@ type Options struct {
 	// or grant.ScopeRescue); the issuer key's scope is checked as well.
 	// Required: a rescue session must not be satisfiable by a standard grant.
 	Scope string
+	// Application is fixed by the command, never by the API response.
+	Application string
+	// Compatibility opts a single approved rescue handler into legacy v1.
+	// Customer forwarding must never opt in.
+	Compatibility grant.CompatibilityPolicy
 
 	Log   *log.Logger // diagnostics to stderr; never stdout
 	Debug bool
@@ -133,7 +138,7 @@ func Dial(ctx context.Context, nc *nats.Conn, cred *api.SSHSession, o Options) (
 	// the session's lifetime to it, so it must not be cancelled on success.
 	dctx, dcancel := ctx, context.CancelFunc(func() {})
 	var relayed atomic.Bool
-	co := client.Options{Key: o.Key, Trust: o.Trust, Device: o.Device, Scope: o.Scope, IncludeLoopback: o.IncludeLoopback, Now: o.Now, ICETimeout: o.ICETimeout, ForceNATS: o.RelayOnly}
+	co := client.Options{Key: o.Key, Trust: o.Trust, Device: o.Device, Scope: o.Scope, Application: o.Application, Compatibility: o.Compatibility, IncludeLoopback: o.IncludeLoopback, Now: o.Now, ICETimeout: o.ICETimeout, ForceNATS: o.RelayOnly}
 	if o.DirectOnly {
 		dctx, dcancel = context.WithCancel(ctx)
 		wait := o.ICETimeout
@@ -179,12 +184,12 @@ func Dial(ctx context.Context, nc *nats.Conn, cred *api.SSHSession, o Options) (
 // checkGrant verifies sg against the trust store and then that it names the
 // device, session and scope this client asked for.
 func (o *Options) checkGrant(sg grant.SignedGrant, sid string) (*grant.Grant, error) {
-	g, err := o.Trust.Verify(sg)
+	g, err := o.Trust.VerifyWithPolicy(sg, o.Compatibility)
 	if err != nil {
 		return nil, err
 	}
-	if o.Device == "" || o.Scope == "" {
-		return nil, errors.New("internal: grant check without an expected device and scope")
+	if o.Device == "" || o.Scope == "" || o.Application == "" {
+		return nil, errors.New("internal: grant check without an expected device, scope and application")
 	}
 	// Device and Scope are also enforced by client.Dial, but this runs on
 	// renewals too, which the library does not see, so the checks stay.
@@ -196,6 +201,9 @@ func (o *Options) checkGrant(sg grant.SignedGrant, sid string) (*grant.Grant, er
 	}
 	if sid != "" && g.SID != sid {
 		return nil, fmt.Errorf("grant is for session %q, not %q", g.SID, sid)
+	}
+	if err := g.CheckApplication(o.Application, o.Compatibility); err != nil {
+		return nil, err
 	}
 	return g, nil
 }
@@ -303,9 +311,7 @@ func (c *Conn) renew(ctx context.Context, sid string) time.Duration {
 	defer cancel()
 	// The renewal belongs to the session's organisation, not whichever
 	// default the CLI has saved.
-	if g, derr := c.cur.Decode(); derr == nil {
-		rctx = api.WithOrg(rctx, g.Org)
-	}
+	rctx = api.WithOrg(rctx, c.Grant().Org)
 	sg, err := c.opts.Renew(rctx, sid, c.cur, c.opts.NATSPub)
 	if err == nil {
 		// A renewed grant gets the same checks as the first one.

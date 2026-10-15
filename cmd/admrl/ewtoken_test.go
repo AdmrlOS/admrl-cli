@@ -356,7 +356,11 @@ func TestEwSourceUsesSessionOrg(t *testing.T) {
 
 func TestEdgewireFailsClosedWithoutIssuerKeys(t *testing.T) {
 	newEWFixture(t)
-	t.Setenv("ADMRL_EDGEWIRE_TRUST", "") // as a release build with no keys embedded
+	p := filepath.Join(t.TempDir(), "empty-trust.json")
+	if err := os.WriteFile(p, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADMRL_EDGEWIRE_TRUST", p) // an empty override must not fall back to production roots
 	var out lockedBuf
 	code, errs := runWith(t, io.NopCloser(strings.NewReader("x")), &out, "edgewire", "stdio", "--relay", "edge-1", "web")
 	if code == 0 || !strings.Contains(errs, "EdgeWire issuer keys are not embedded in this build") || out.String() != "" {
