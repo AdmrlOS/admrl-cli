@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/AdmrlOS/edgewire/forward"
 	"github.com/AdmrlOS/edgewire/session"
@@ -94,12 +96,20 @@ func (e *env) edgewireCmd(ctx context.Context, args []string) error {
 	}
 	if mode == "forward" {
 		return e.runEdgeWire(ctx, &f, pos[0], pos[1], func(ctx context.Context, c *edgew.Conn) error {
-			ln, err := forward.Listen(ctx, prioSession{c.Session, prio}, pos[2], pos[1])
+			lns, err := listenLocal(ctx, prioSession{c.Session, prio}, pos[2], pos[1])
 			if err != nil {
 				return err
 			}
-			defer ln.Close()
-			fmt.Fprintf(e.stderr, "admrl: forwarding %s -> %s on %s\n", ln.Addr(), pos[1], pos[0])
+			defer func() {
+				for _, ln := range lns {
+					ln.Close()
+				}
+			}()
+			addrs := make([]string, len(lns))
+			for i, ln := range lns {
+				addrs[i] = ln.Addr().String()
+			}
+			fmt.Fprintf(e.stderr, "admrl: forwarding %s -> %s on %s\n", strings.Join(addrs, ", "), pos[1], pos[0])
 			select {
 			case <-ctx.Done():
 				return nil
@@ -111,6 +121,46 @@ func (e *env) edgewireCmd(ctx context.Context, args []string) error {
 	return e.runEdgeWire(ctx, &f, pos[0], pos[1], func(ctx context.Context, c *edgew.Conn) error {
 		return forward.Stdio(ctx, prioSession{c.Session, prio}, pos[1], e.stdin, e.stdout)
 	})
+}
+
+// listenLocal forwards addr to target. A loopback host owns both 127.0.0.1 and
+// [::1] on its port: another program on either would otherwise take the
+// connections of a client that resolves localhost to the other family.
+func listenLocal(ctx context.Context, s session.Session, addr, target string) ([]net.Listener, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || !(host == "localhost" || net.ParseIP(host).IsLoopback()) {
+		ln, err := forward.Listen(ctx, s, addr, target)
+		if err != nil {
+			return nil, err
+		}
+		return []net.Listener{ln}, nil
+	}
+	if port != "0" {
+		for _, h := range []string{"127.0.0.1", "::1"} {
+			if c, err := net.DialTimeout("tcp", net.JoinHostPort(h, port), 200*time.Millisecond); err == nil {
+				c.Close()
+				return nil, fmt.Errorf("127.0.0.1:%[1]s / [::1]:%[1]s is already in use by another program; choose another local port", port)
+			}
+		}
+	}
+	var lns []net.Listener
+	for _, h := range []string{"127.0.0.1", "::1"} {
+		ln, err := forward.Listen(ctx, s, net.JoinHostPort(h, port), target)
+		if err != nil {
+			if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
+				continue
+			}
+			for _, l := range lns {
+				l.Close()
+			}
+			return nil, err
+		}
+		if lns == nil {
+			_, port, _ = net.SplitHostPort(ln.Addr().String()) // port 0: reuse the first pick
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
 }
 
 // runEdgeWire opens a session for target and runs fn on it.

@@ -84,6 +84,9 @@ type Conn struct {
 	done   chan struct{}
 	once   sync.Once
 	cur    grant.SignedGrant // last grant the device accepted
+
+	logMu    sync.Mutex
+	lastPath *path.Info // last path logged; the initial path event repeats Dial's
 }
 
 func (o *Options) infof(format string, args ...any) {
@@ -239,6 +242,13 @@ func (c *Conn) Stop() error {
 }
 
 func (c *Conn) logPath(i path.Info) {
+	c.logMu.Lock()
+	dup := c.lastPath != nil && c.lastPath.Kind == i.Kind && c.lastPath.LocalType == i.LocalType && c.lastPath.RemoteType == i.RemoteType
+	c.lastPath = &i
+	c.logMu.Unlock()
+	if dup {
+		return
+	}
 	switch i.Kind {
 	case path.Direct:
 		c.opts.infof("[mesh] direct path (%s -> %s)", i.LocalType, i.RemoteType)
