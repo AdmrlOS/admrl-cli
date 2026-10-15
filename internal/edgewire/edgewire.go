@@ -243,8 +243,11 @@ func (c *Conn) Stop() error {
 
 func (c *Conn) logPath(i path.Info) {
 	c.logMu.Lock()
-	dup := c.lastPath != nil && c.lastPath.Kind == i.Kind && c.lastPath.LocalType == i.LocalType && c.lastPath.RemoteType == i.RemoteType
-	c.lastPath = &i
+	// RTT moves constantly and is not a path change; everything else is.
+	n := i
+	n.RTT = 0
+	dup := c.lastPath != nil && *c.lastPath == n
+	c.lastPath = &n
 	c.logMu.Unlock()
 	if dup {
 		return
@@ -256,10 +259,16 @@ func (c *Conn) logPath(i path.Info) {
 func FormatPath(i path.Info) string {
 	switch i.Kind {
 	case path.Direct:
+		if i.Local != "" && i.Remote != "" {
+			return fmt.Sprintf("[mesh] direct path %s (%s) -> %s (%s)", i.Local, i.LocalType, i.Remote, i.RemoteType)
+		}
 		return fmt.Sprintf("[mesh] direct path (%s -> %s)", i.LocalType, i.RemoteType)
 	case path.NATS:
 		return "[mesh] relaying through the mesh"
 	default:
+		if i.Local != "" && i.Remote != "" {
+			return fmt.Sprintf("[mesh] relayed path (%s) via %s -> %s", i.Kind, i.Local, i.Remote)
+		}
 		return fmt.Sprintf("[mesh] relayed path (%s)", i.Kind)
 	}
 }
