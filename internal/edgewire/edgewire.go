@@ -249,14 +249,30 @@ func (c *Conn) logPath(i path.Info) {
 	if dup {
 		return
 	}
+	c.opts.infof("%s", FormatPath(i))
+}
+
+// FormatPath describes the transport path i.
+func FormatPath(i path.Info) string {
 	switch i.Kind {
 	case path.Direct:
-		c.opts.infof("[mesh] direct path (%s -> %s)", i.LocalType, i.RemoteType)
+		return fmt.Sprintf("[mesh] direct path (%s -> %s)", i.LocalType, i.RemoteType)
 	case path.NATS:
-		c.opts.infof("[mesh] relaying through the mesh")
+		return "[mesh] relaying through the mesh"
 	default:
-		c.opts.infof("[mesh] relayed path (%s)", i.Kind)
+		return fmt.Sprintf("[mesh] relayed path (%s)", i.Kind)
 	}
+}
+
+// PathStatus is FormatPath plus how long the session has been up and, when the
+// session reports it, the round-trip time. It has no side effects, so an
+// on-demand status never disturbs logPath's dedupe.
+func PathStatus(i path.Info, up time.Duration) string {
+	s := FormatPath(i) + ", up " + up.Round(time.Second).String()
+	if i.RTT > 0 {
+		s += ", rtt " + i.RTT.Round(time.Millisecond).String()
+	}
+	return s
 }
 
 // renewAt is when to renew: two thirds of the way through the grant's life.

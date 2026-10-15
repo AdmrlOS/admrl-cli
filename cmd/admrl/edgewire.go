@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -109,7 +110,16 @@ func (e *env) edgewireCmd(ctx context.Context, args []string) error {
 			for i, ln := range lns {
 				addrs[i] = ln.Addr().String()
 			}
-			fmt.Fprintf(e.stderr, "admrl: forwarding %s -> %s on %s\n", strings.Join(addrs, ", "), pos[1], pos[0])
+			start := time.Now()
+			stop, hinted := e.watchStatus(func() {
+				fmt.Fprintf(e.stderr, "admrl: %s\n", edgew.PathStatus(c.Session.Path(), time.Since(start)))
+			})
+			defer stop()
+			hint := ""
+			if hinted {
+				hint = " (press Enter for path status)"
+			}
+			fmt.Fprintf(e.stderr, "admrl: forwarding %s -> %s on %s%s\n", strings.Join(addrs, ", "), pos[1], pos[0], hint)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -121,6 +131,47 @@ func (e *env) edgewireCmd(ctx context.Context, args []string) error {
 	return e.runEdgeWire(ctx, &f, pos[0], pos[1], func(ctx context.Context, c *edgew.Conn) error {
 		return forward.Stdio(ctx, prioSession{c.Session, prio}, pos[1], e.stdin, e.stdout)
 	})
+}
+
+// watchStatus runs status on every Enter typed at a terminal stdin and on
+// SIGINFO (Ctrl-T on BSD/macOS) until stop is called. Forward mode only: stdio
+// uses stdin as its data stream. hinted reports whether Enter is being read.
+func (e *env) watchStatus(status func()) (stop func(), hinted bool) {
+	trig := make(chan struct{}, 1)
+	ping := func() {
+		select {
+		case trig <- struct{}{}:
+		default:
+		}
+	}
+	if hinted = isTerminal(e.stdin); hinted {
+		go func() { // may outlive the command, blocked in Read, until the process exits
+			for sc := bufio.NewScanner(e.stdin); sc.Scan(); {
+				ping()
+			}
+		}()
+	}
+	stopInfo := notifyInfo(ping)
+	done, exited := make(chan struct{}), make(chan struct{})
+	go func() { defer close(exited); serveStatus(done, trig, status) }()
+	return func() { stopInfo(); close(done); <-exited }, hinted
+}
+
+// serveStatus calls print for each trigger until done closes.
+func serveStatus(done <-chan struct{}, trig <-chan struct{}, print func()) {
+	for {
+		select {
+		case <-done:
+			return
+		case <-trig:
+			select {
+			case <-done:
+				return
+			default:
+				print()
+			}
+		}
+	}
 }
 
 // listenLocal forwards addr to target. A loopback host owns both 127.0.0.1 and
