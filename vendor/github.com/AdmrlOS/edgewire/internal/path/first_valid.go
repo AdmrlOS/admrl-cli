@@ -49,7 +49,7 @@ func (p *ICEPath) useValidPair() bool {
 	}
 	p.observeValidPairs(pairs)
 	p.storePair(bestL, bestR)
-	p.recOnce.Do(func() { go p.recoverLoop(); go p.netLoop() })
+	p.recOnce.Do(p.startLoops)
 	return true
 }
 

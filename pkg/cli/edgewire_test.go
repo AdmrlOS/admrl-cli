@@ -21,6 +21,7 @@ import (
 	"github.com/AdmrlOS/admiral-edgewire-platform/issuer"
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
 	"github.com/AdmrlOS/admiral-edgewire-platform/signal"
+	ewcert "github.com/AdmrlOS/admiral-edgewire-platform/trust"
 	"github.com/AdmrlOS/edgewire"
 	"github.com/nats-io/nats.go"
 	"github.com/qdynamicsco/admrl-cli/internal/execclient/exectest"
@@ -43,6 +44,8 @@ type ewFixture struct {
 	execScript func(execproto.StartRequest, io.ReadWriter)
 	forceApp   string // grant this rescue application instead of workload-exec
 	forceMode  string // report this mode instead of "workload"
+	// rescueCertForCustomer sends a rescue-root certificate with customer grants.
+	rescueCertForCustomer bool
 }
 
 // setExecScript sets what the fake device does on an exec stream.
@@ -81,25 +84,44 @@ func newEWFixture(t *testing.T) *ewFixture {
 		})(c)
 	})
 
-	// One issuer per scope, as in production; the CLI trusts them through
-	// ADMRL_EDGEWIRE_TRUST (test issuers replace the embedded production roots).
+	// One issuer per scope, as in production. The CLI holds only a root per
+	// scope (through ADMRL_EDGEWIRE_TRUST, replacing the embedded file), so
+	// every session works only if the issuer_cert sent with the grant is
+	// verified first: the SDK does that for customer sessions, ewtrust for
+	// rescue ones.
 	issuers := map[string]*grant.Issuer{}
 	trust := grant.NewTrustStore()
 	rescueTrust := rescue.NewTrustStore()
 	rescueIssuer := rescue.NewIssuer(mustv(identity.Generate()))
-	var keyFile []map[string]string
-	for _, scope := range []string{grant.ScopeStandard} {
-		iss := grant.NewIssuer(mustv(identity.Generate()))
-		if err := trust.Add(iss.KID, scope, iss.Key.Public()); err != nil {
-			t.Fatal(err)
-		}
-		ed, ml := iss.Key.Public().B64()
-		keyFile = append(keyFile, map[string]string{"kid": iss.KID, "scope": scope, "ed25519": ed, "mldsa65": ml})
-		issuers[scope] = iss
+	stdRoot, rescueRoot := mustv(identity.Generate()), mustv(identity.Generate())
+	certFor := func(root *identity.Keypair, scope string, pub identity.PublicKey) ewcert.SignedObject {
+		now := time.Now()
+		return mustv(ewcert.SignCert(root, ewcert.IssuerCert{V: 1, KID: grant.KID(pub), Scope: scope, Pub: pub, Serial: 1, NBF: now.Add(-time.Hour).Unix(), EXP: now.Add(24 * time.Hour).Unix()}))
 	}
+	var keyFile []map[string]string
+	for scope, root := range map[string]*identity.Keypair{grant.ScopeStandard: stdRoot, rescue.ScopeRescue: rescueRoot} {
+		ed, ml := root.Public().B64()
+		keyFile = append(keyFile, map[string]string{"kid": grant.KID(root.Public()), "scope": scope, "role": "root", "ed25519": ed, "mldsa65": ml})
+	}
+	iss := grant.NewIssuer(mustv(identity.Generate()))
+	if err := trust.Add(iss.KID, grant.ScopeStandard, iss.Key.Public()); err != nil {
+		t.Fatal(err)
+	}
+	issuers[grant.ScopeStandard] = iss
+	stdCert := certFor(stdRoot, grant.ScopeStandard, iss.Key.Public())
+	// A rescue-root certificate for the standard issuer: a customer context
+	// must ignore it, leaving the grant unverifiable.
+	wrongCert := certFor(rescueRoot, rescue.ScopeRescue, iss.Key.Public())
 	rescueTrust.Add(rescueIssuer.KID, rescue.ScopeRescue, rescueIssuer.Key.Public())
-	ed, ml := rescueIssuer.Key.Public().B64()
-	keyFile = append(keyFile, map[string]string{"kid": rescueIssuer.KID, "scope": rescue.ScopeRescue, "ed25519": ed, "mldsa65": ml})
+	rescueCert := certFor(rescueRoot, rescue.ScopeRescue, rescueIssuer.Key.Public())
+	customerCert := func() ewcert.SignedObject {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.rescueCertForCustomer {
+			return wrongCert
+		}
+		return stdCert
+	}
 	kb, _ := json.Marshal(keyFile)
 	kp := filepath.Join(t.TempDir(), "trust.json")
 	if err := os.WriteFile(kp, kb, 0o600); err != nil {
@@ -214,7 +236,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 			select {
 			case ice := <-answer:
 				resp := map[string]any{
-					"session_id": g.SID, "device_id": g.Dev, "device_name": "edge-1", "signed_grant": sg, "device_ice": ice,
+					"session_id": g.SID, "device_id": g.Dev, "device_name": "edge-1", "signed_grant": sg, "issuer_cert": rescueCert, "device_ice": ice,
 					"nats_urls": []string{url}, "nats_jwt": "eyJ0eX...kifQ.e30.c2ln", "inbox_prefix": "_INBOX." + g.SID,
 					"expires_at": time.Unix(g.EXP, 0),
 				}
@@ -325,7 +347,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 				return
 			}
 			f.renewals.Add(1)
-			reply(w, 200, "ok", map[string]any{"signed_grant": next, "nats_jwt": "renewed-customer-jwt", "expires_at": ng.EXP})
+			reply(w, 200, "ok", map[string]any{"signed_grant": next, "issuer_cert": customerCert(), "nats_jwt": "renewed-customer-jwt", "expires_at": ng.EXP})
 		})
 		rawGrant, _ := grant.Marshal(sg)
 		opened := host.Open(r.Context(), rawGrant)
@@ -338,7 +360,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 		case f.requests <- map[string]any{"targets": req.Targets}:
 		default:
 		}
-		reply(w, 200, "ok", map[string]any{"session_id": g.SID, "signed_grant": sg, "device_ice": opened.ICE, "services": []signal.Service{{Name: req.Targets[0], Protocol: func() string {
+		reply(w, 200, "ok", map[string]any{"session_id": g.SID, "signed_grant": sg, "issuer_cert": customerCert(), "device_ice": opened.ICE, "services": []signal.Service{{Name: req.Targets[0], Protocol: func() string {
 			if req.Targets[0] == "udp" {
 				return "udp"
 			}
@@ -398,6 +420,20 @@ func TestEdgewireStdio(t *testing.T) {
 		t.Errorf("request %v", b)
 	}
 
+}
+
+// A certificate from a rescue root gives a customer session no trust: the
+// SDK ignores it and the grant's key is unknown.
+func TestEdgewireIgnoresRescueCertificate(t *testing.T) {
+	f := newEWFixture(t)
+	f.mu.Lock()
+	f.rescueCertForCustomer = true
+	f.mu.Unlock()
+	var out lockedBuf
+	code, errs := runWith(t, io.NopCloser(strings.NewReader("x")), &out, "edgewire", "stdio", "edge-1", "web")
+	if code == 0 || !strings.Contains(errs, "auth_failed") || out.String() != "" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errs)
+	}
 }
 
 func TestEdgewireForward(t *testing.T) {

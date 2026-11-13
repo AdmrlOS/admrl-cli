@@ -236,11 +236,12 @@ sign-in themselves and then carry on: no need to run `admrl login` first.
   and reuse the result (Unix only).
 
 Environment: `ADMRL_API`, `ADMRL_CONFIG_DIR`, `ADMRL_DEBUG=1` (same as `-v`),
-`ADMRL_EDGEWIRE_TRUST` (development: a JSON file `[{kid, scope, ed25519, mldsa65}]`
-of padded base64url issuer public keys that replaces the ones embedded in the
-binary for development/private installations). Production issuer public roots
+`ADMRL_EDGEWIRE_TRUST` (development: a trust file, JSON
+`[{kid, scope, role?, ed25519, mldsa65, not_after?}]` of padded base64url public
+keys, `role` `root` or `issuer` (absent = issuer), that replaces the embedded
+production file entirely). Production roots and the bounded legacy issuer keys
 are embedded; normal users do not need an override file. An empty or invalid
-override fails closed rather than falling back to the embedded roots.
+override fails closed rather than falling back to the embedded file.
 
 ## Sparse device overrides
 
@@ -282,7 +283,7 @@ program. `Config` fields:
 
 - `Name`: program name in errors, help and completion (default `admrl`).
 - `ConfigDir`, `APIURL`, `EdgeWireTrust`: where the login lives, the default
-  API, and the EdgeWire issuer keys (`ewtrust.ParseTrust` format).
+  API, and the EdgeWire trust file (`ewtrust.ParseConfig` format).
 - `Extend(e *cli.Env, root)`: add commands (groups `cli.Group*`,
   `cli.AnnotationNoStore`) or add flags to built-in commands (`root.Find`).
   Commands use `Env` (`AuthClient`, `Relogin`, `SignedOut`, `Stdin/Stdout/Stderr`,

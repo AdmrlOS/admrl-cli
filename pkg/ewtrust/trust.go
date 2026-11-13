@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
 	"os"
+	"time"
 
-	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/grant"
+	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
+	"github.com/AdmrlOS/admiral-edgewire-platform/trust"
 )
 
-// trustEnv names a file that replaces the embedded issuer keys (development
+// trustEnv names a file that replaces the embedded trust file (development
 // against a non-production backend). It is deliberately a file, not a flag:
 // a ProxyCommand line written into ~/.ssh/config should not be able to swap
 // the keys the CLI trusts.
@@ -22,56 +24,58 @@ const trustEnv = "ADMRL_EDGEWIRE_TRUST"
 // point the client at any device key and read the session.
 var ErrNoTrust = errors.New("EdgeWire issuer keys are not embedded in this build")
 
-// override, if set by SetOverride, replaces the embedded keys.
+// ErrAuthFailed means an in-band issuer certificate failed verification; the
+// whole response is refused (spec/trust.md section 7).
+var ErrAuthFailed = errors.New("EdgeWire issuer certificate rejected")
+
+// override, if set by SetOverride, replaces the embedded trust file.
 var override []byte
 
-// SetOverride makes the program trust b (the JSON key list) instead of the
-// embedded production keys, for a binary built for another environment.
+// SetOverride makes the program trust b (a trust file) instead of the
+// embedded production file, for a binary built for another environment.
 // $ADMRL_EDGEWIRE_TRUST still wins. Call it before any session is opened;
-// nil restores the embedded keys.
+// nil restores the embedded file.
 func SetOverride(b []byte) { override = b }
 
-// trustJSON is the issuer key set, JSON [{kid, scope, ed25519, mldsa65}] with
-// padded base64url public keys (the format the backend serves). Production
-// standard/rescue roots are embedded; private-install overrides replace them.
+// trustJSON is the production trust file (spec/trust.md section 5.3): two
+// roots per scope plus the legacy issuer entries, each bounded by not_after.
+// Public keys only. An override replaces it entirely.
 //
 //go:embed trust.json
 var trustJSON []byte
 
-type trustEntry struct {
-	KID     string `json:"kid"`
-	Scope   string `json:"scope"`
-	Ed25519 string `json:"ed25519"`
-	MLDSA65 string `json:"mldsa65"`
+// ParseConfig strictly parses a trust file. An entry without role is a
+// legacy issuer entry, so files written before the trust chain still load.
+// An empty list is ErrNoTrust; any malformed entry fails the whole file.
+func ParseConfig(b []byte) (grant.TrustConfig, error) {
+	var entries []json.RawMessage
+	if json.Unmarshal(b, &entries) == nil && len(entries) == 0 {
+		return grant.TrustConfig{}, ErrNoTrust
+	}
+	cfg, err := grant.ParseTrustConfig(b)
+	if err != nil {
+		return grant.TrustConfig{}, fmt.Errorf("EdgeWire issuer keys: %w", err)
+	}
+	return cfg, nil
 }
 
-// ParseTrust builds a trust store from the JSON key list. An empty list is
-// ErrNoTrust; a malformed entry (bad key, kid not derived from the key, bad
-// scope) fails the whole load rather than being skipped.
-func ParseTrust(b []byte) (*rescue.TrustStore, error) {
-	var entries []trustEntry
-	if err := json.Unmarshal(b, &entries); err != nil {
-		return nil, fmt.Errorf("EdgeWire issuer keys: %w", err)
+// ParseTrust builds the rescue trust chain from a trust file. A file that
+// trusts nothing in the rescue scope is an error.
+func ParseTrust(b []byte) (*rescue.Chain, error) {
+	cfg, err := ParseConfig(b)
+	if err != nil {
+		return nil, err
 	}
-	if len(entries) == 0 {
-		return nil, ErrNoTrust
+	ch, err := rescue.NewChainConfig(cfg, rescue.ChainOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("EdgeWire rescue issuer keys: %w", err)
 	}
-	ts := rescue.NewTrustStore()
-	for i, e := range entries {
-		pub, err := identity.ParseB64(e.Ed25519, e.MLDSA65)
-		if err != nil {
-			return nil, fmt.Errorf("EdgeWire issuer key %d: %w", i, err)
-		}
-		if err := ts.Add(e.KID, e.Scope, pub); err != nil {
-			return nil, fmt.Errorf("EdgeWire issuer key %d: %w", i, err)
-		}
-	}
-	return ts, nil
+	return ch, nil
 }
 
-// LoadTrust returns the issuer keys: the file named by $ADMRL_EDGEWIRE_TRUST
-// if set, else the SetOverride keys, else the ones embedded in the binary.
-func LoadTrust() (*rescue.TrustStore, error) {
+// LoadTrust returns a fresh rescue chain from JSON(). Customer sessions hand
+// JSON() to the SDK, which builds the standard chain itself.
+func LoadTrust() (*rescue.Chain, error) {
 	b, err := JSON()
 	if err != nil {
 		return nil, err
@@ -79,7 +83,8 @@ func LoadTrust() (*rescue.TrustStore, error) {
 	return ParseTrust(b)
 }
 
-// JSON returns the trust roots LoadTrust parses.
+// JSON returns the trust file: the file named by $ADMRL_EDGEWIRE_TRUST if
+// set, else the SetOverride bytes, else the embedded production file.
 func JSON() ([]byte, error) {
 	if p := os.Getenv(trustEnv); p != "" {
 		b, err := os.ReadFile(p) // #nosec G304 -- operator-chosen trust override file (development only)
@@ -92,4 +97,24 @@ func JSON() ([]byte, error) {
 		return override, nil
 	}
 	return trustJSON, nil
+}
+
+// VerifyRescue verifies the issuer certificate sent with a rescue grant, then
+// the grant (the SDK's rules, spec/trust.md section 7). The certificate must
+// be for the grant's kid. One signed by no root this chain holds adds no
+// trust and is ignored: the grant must then verify through a legacy entry.
+// Every other certificate failure is ErrAuthFailed. An accepted certificate
+// stays installed in ch for later renewals.
+func VerifyRescue(ch *rescue.Chain, cert *trust.SignedObject, sg rescue.SignedGrant) (*rescue.Grant, error) {
+	if cert != nil {
+		c, err := trust.DecodeCert(cert.Body)
+		if err != nil || c.KID != sg.KID {
+			return nil, ErrAuthFailed
+		}
+		if _, err := ch.InstallCert(*cert, time.Now()); err != nil &&
+			!errors.Is(err, trust.ErrUnknownSigner) && !errors.Is(err, trust.ErrScopeExcluded) {
+			return nil, fmt.Errorf("%w: %v", ErrAuthFailed, err)
+		}
+	}
+	return rescue.Verify(ch.Store(), sg)
 }

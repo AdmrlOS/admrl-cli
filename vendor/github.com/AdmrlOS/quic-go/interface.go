@@ -104,7 +104,6 @@ type ConnectionIDGenerator interface {
 	ConnectionIDLen() int
 }
 
-// Config contains all configuration data needed for a QUIC server or client.
 // CongestionController is a per-connection congestion policy. See its method contract.
 type CongestionController = congestion.Controller
 
@@ -118,6 +117,7 @@ type CongestionRTTStats = congestion.RTTStats
 // CongestionControlFactory constructs a controller using live RTT stats and initial MTU.
 type CongestionControlFactory = congestion.Factory
 
+// Config contains all configuration data needed for a QUIC server or client.
 type Config struct {
 	// CongestionControl is called once per connection. Nil (or a nil result) keeps
 	// upstream Reno/Cubic unchanged. The connection retains quic-go's pacer.
@@ -202,6 +202,11 @@ type Config struct {
 	// If set to a negative value, it doesn't allow any unidirectional streams.
 	// Values larger than 2^60 will be clipped to that value.
 	MaxIncomingUniStreams int64
+	// RequireStreamCreditRelease requires the application to release the credit of streams opened by the peer.
+	// By default, the peer is allowed to open a new stream as soon as one of its streams completes.
+	// If set, a completed stream keeps counting towards MaxIncomingStreams and MaxIncomingUniStreams
+	// until the application calls ReleaseStreamCredit on it.
+	RequireStreamCreditRelease bool
 	// KeepAlivePeriod defines whether this peer will periodically send a packet to keep the connection alive.
 	// If set to 0, then no keep alive is sent. Otherwise, the keep alive is sent on that period (or at most
 	// every half of MaxIdleTimeout, whichever is smaller).
@@ -259,6 +264,8 @@ type ConnectionState struct {
 		// Local is true if support was enabled via Config.EnableStreamResetPartialDelivery.
 		Remote, Local bool
 	}
+	// RequireStreamCreditRelease is true if Config.RequireStreamCreditRelease was set.
+	RequireStreamCreditRelease bool
 	// Used0RTT says if 0-RTT resumption was used.
 	Used0RTT bool
 	// Version is the QUIC version of the QUIC connection.

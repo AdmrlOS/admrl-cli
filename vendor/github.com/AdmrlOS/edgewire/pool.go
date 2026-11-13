@@ -20,6 +20,7 @@ import (
 	"github.com/AdmrlOS/edgewire/internal/path"
 	"github.com/AdmrlOS/edgewire/internal/session"
 	"github.com/AdmrlOS/edgewire/internal/signal"
+	"github.com/AdmrlOS/edgewire/internal/trustchain"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
@@ -42,6 +43,7 @@ type pooled struct {
 	jwt      atomic.Value
 	ice      atomic.Pointer[path.ICEPath]
 	trust    *grant.TrustStore
+	chain    *trustchain.Chain
 	accepted grant.SignedGrant
 	tracker  *grant.Tracker
 	services map[string]string
@@ -68,7 +70,7 @@ func (c *Client) Open(ctx context.Context, o Options) (*Conn, error) {
 		return nil, err
 	}
 	principal := t.Subject.Kind + ":" + t.Subject.ID
-	if strings.HasPrefix(o.Credential, "admrl_ew_") {
+	if o.cred.passthrough() {
 		principal += "|" + t.ID
 	}
 	live := o.Liveness
@@ -162,11 +164,12 @@ func (p *pooled) dial() error {
 	defer p.prepared.Close()
 	ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
 	defer cancel()
-	trust, err := p.client.trust()
+	chain, err := p.client.trustChain()
 	if err != nil {
 		return err
 	}
-	p.trust = trust
+	trust := chain.Store()
+	p.chain, p.trust = chain, trust
 	k, err := identity.Generate()
 	if err != nil {
 		return ErrInternal
@@ -201,6 +204,9 @@ func (p *pooled) dial() error {
 	}
 	// Keep the SID for best-effort End even when a hostile response fails verification.
 	p.accepted = off.Signed
+	if err = installIssuerCert(chain, off.Cert, off.Signed); err != nil {
+		return err
+	}
 	g, err := trust.Verify(off.Signed)
 	if err != nil {
 		return ErrAuthFailed
@@ -340,6 +346,9 @@ func (p *pooled) change(ctx context.Context, service string) error {
 	var next successor
 	err := p.client.call(ctx, p.o, http.MethodPost, "/"+url.PathEscape(p.tracker.Current().SID)+"/"+route, body, &next)
 	if err != nil {
+		return err
+	}
+	if err = installIssuerCert(p.chain, next.Cert, next.Signed); err != nil {
 		return err
 	}
 	g, err := p.trust.Verify(next.Signed)

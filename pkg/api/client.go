@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/trust"
 )
 
 // DefaultBaseURL is the production API.
@@ -269,7 +270,10 @@ type SSHSession struct {
 	// NATSJWT is the NATS credential for the mesh.
 	NATSJWT     string              `json:"nats_jwt"`
 	SignedGrant *rescue.SignedGrant `json:"signed_grant,omitempty"`
-	DeviceICE   *rescue.ICEInfo     `json:"device_ice,omitempty"`
+	// IssuerCert is the certificate of the key that signed SignedGrant;
+	// absent while that key is a legacy entry (spec/trust.md section 7).
+	IssuerCert *trust.SignedObject `json:"issuer_cert,omitempty"`
+	DeviceICE  *rescue.ICEInfo     `json:"device_ice,omitempty"`
 }
 
 // EdgeWire reports whether the session carries a signed rescue.
@@ -343,16 +347,24 @@ func (c *Client) RenewEdgeWire(ctx context.Context, sid string, cur rescue.Signe
 
 // RenewEdgeWireWithJWT retains the rotated signalling credential.
 func (c *Client) RenewEdgeWireWithJWT(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (rescue.SignedGrant, string, error) {
+	sg, _, jwt, err := c.RenewEdgeWireWithCert(ctx, sid, cur, natsPub)
+	return sg, jwt, err
+}
+
+// RenewEdgeWireWithCert also returns the issuer certificate of the renewed
+// grant's key (nil while that key is a legacy entry); verify it first.
+func (c *Client) RenewEdgeWireWithCert(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (rescue.SignedGrant, *trust.SignedObject, string, error) {
 	var out struct {
-		SignedGrant rescue.SignedGrant `json:"signed_grant"`
-		NATSJWT     string             `json:"nats_jwt"`
+		SignedGrant rescue.SignedGrant  `json:"signed_grant"`
+		IssuerCert  *trust.SignedObject `json:"issuer_cert"`
+		NATSJWT     string              `json:"nats_jwt"`
 	}
 	body := struct {
 		SignedGrant *rescue.SignedGrant `json:"signed_grant"`
 		NATSPub     string              `json:"nats_pub,omitempty"`
 	}{&cur, natsPub}
 	err := c.doAs(ctx, c.Token, map[string]string{OrgHeader: OrgFrom(ctx)}, http.MethodPost, "/v1/cli/rescue/sessions/"+url.PathEscape(sid)+"/renew", body, &out)
-	return out.SignedGrant, out.NATSJWT, err
+	return out.SignedGrant, out.IssuerCert, out.NATSJWT, err
 }
 
 // EndEdgeWire ends a session server-side (best effort at exit).

@@ -21,6 +21,7 @@ import (
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
+	"github.com/AdmrlOS/admiral-edgewire-platform/trust"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
@@ -70,12 +71,15 @@ type Options struct {
 	// other application is refused before the device is dialled.
 	Application string
 	// Renew and End talk to the backend about an EdgeWire session; nil
-	// skips grant renewal and the server-side end at close.
-	Renew func(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (rescue.SignedGrant, string, error)
-	End   func(ctx context.Context, sid string) error
-	// Trust is passed to the EdgeWire client (tests set Trust; production
-	// loads the embedded issuer keys).
-	Trust *rescue.TrustStore
+	// skips grant renewal and the server-side end at close. RenewCert, if
+	// set, is used instead of Renew and also returns the renewed grant's
+	// issuer certificate (verified before the grant).
+	Renew     func(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (rescue.SignedGrant, string, error)
+	RenewCert func(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (rescue.SignedGrant, *trust.SignedObject, string, error)
+	End       func(ctx context.Context, sid string) error
+	// Trust is the rescue issuer trust chain (tests set Trust; production
+	// loads the embedded trust file).
+	Trust *rescue.Chain
 	// Loopback gathers loopback ICE candidates (tests only).
 	Loopback bool
 	// NATSURL overrides the server list from the session (debugging).
@@ -323,10 +327,10 @@ func (s *Session) Connect(ctx context.Context) (*Conn, error) {
 // connect dials and starts grant renewal. stop ends renewal and the dial.
 func (s *Session) connect(ctx context.Context) (*rescue.Session, func(), error) {
 	o := &s.opts
-	trust := o.Trust
-	if trust == nil {
+	chain := o.Trust
+	if chain == nil {
 		var err error
-		trust, err = ewtrust.LoadTrust()
+		chain, err = ewtrust.LoadTrust()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -338,7 +342,7 @@ func (s *Session) connect(ctx context.Context) (*rescue.Session, func(), error) 
 	s.mu.Lock()
 	sg := *s.cred.SignedGrant // the latest renewed grant when reconnecting
 	s.mu.Unlock()
-	g, err := rescue.Verify(trust, sg)
+	g, err := ewtrust.VerifyRescue(chain, s.cred.IssuerCert, sg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -351,7 +355,7 @@ func (s *Session) connect(ctx context.Context) (*rescue.Session, func(), error) 
 		return nil, nil, err
 	}
 	c, err := rescue.Dial(ctx, rescue.Offer{SignedGrant: sg, DeviceICE: *s.cred.DeviceICE}, sig, rescue.Options{
-		Key: s.key, Trust: trust, Device: o.DeviceID, Application: app, ForceNATS: o.Mode == RelayOnly, DirectOnly: o.Mode == DirectOnly, IncludeLoopback: o.Loopback,
+		Key: s.key, Trust: chain.Store(), Device: o.DeviceID, Application: app, ForceNATS: o.Mode == RelayOnly, DirectOnly: o.Mode == DirectOnly, IncludeLoopback: o.Loopback,
 		OnNATSJWT: func(jwt string) { s.jwt.Store(jwt) },
 	})
 	if err != nil {
@@ -376,14 +380,21 @@ func (s *Session) connect(ctx context.Context) (*rescue.Session, func(), error) 
 				return
 			case <-timer.C:
 			}
-			if o.Renew == nil {
+			if o.Renew == nil && o.RenewCert == nil {
 				return
 			}
 			renewCtx, stop := context.WithTimeout(api.WithOrg(rctx, g.Org), 30*time.Second)
-			next, jwt, err := o.Renew(renewCtx, g.SID, sg, s.natsPub)
+			var next rescue.SignedGrant
+			var cert *trust.SignedObject
+			var jwt string
+			if o.RenewCert != nil {
+				next, cert, jwt, err = o.RenewCert(renewCtx, g.SID, sg, s.natsPub)
+			} else {
+				next, jwt, err = o.Renew(renewCtx, g.SID, sg, s.natsPub)
+			}
 			var ng *rescue.Grant
 			if err == nil {
-				ng, err = rescue.Verify(trust, next)
+				ng, err = ewtrust.VerifyRescue(chain, cert, next)
 			}
 			if err == nil && (ng.Dev != g.Dev || ng.Org != g.Org || ng.SID != g.SID || ng.Application != app) {
 				err = errors.New("renewal binding changed")

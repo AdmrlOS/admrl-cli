@@ -181,6 +181,7 @@ func (p *ICEPath) netLoop() {
 		default:
 		}
 		p.onNetChange()
+		p.nudgeUpgrade()
 	}
 }
 
@@ -223,6 +224,7 @@ func (p *ICEPath) regatherRestored() {
 	p.mu.Lock()
 	g := p.g
 	remote, _ := p.agent.GetRemoteCandidates()
+	p.forgetPair()
 	err := p.agent.Restart(g.ownUfrag, g.ownPwd)
 	if err == nil {
 		err = p.agent.SetRemoteCredentials(g.peerUfrag, g.peerPwd)

@@ -1,4 +1,4 @@
-# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261028223150-72790c3e7ddd
+# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261113020008-2475095e9865
 ## explicit; go 1.27.2
 github.com/AdmrlOS/admiral-edgewire-platform/device
 github.com/AdmrlOS/admiral-edgewire-platform/grant
@@ -6,6 +6,7 @@ github.com/AdmrlOS/admiral-edgewire-platform/identity
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/forward
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/grant
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/server
+github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/trustchain
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/accounting
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/cc
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity
@@ -28,7 +29,8 @@ github.com/AdmrlOS/admiral-edgewire-platform/issuer
 github.com/AdmrlOS/admiral-edgewire-platform/meter
 github.com/AdmrlOS/admiral-edgewire-platform/rescue
 github.com/AdmrlOS/admiral-edgewire-platform/signal
-# github.com/AdmrlOS/edgewire v0.0.0-20261028221923-c0d0f9a7cd2a
+github.com/AdmrlOS/admiral-edgewire-platform/trust
+# github.com/AdmrlOS/edgewire v0.0.0-20261113021648-6451991e0ebf => github.com/AdmrlOS/edgewire-dev v0.0.0-20261113021648-6451991e0ebf
 ## explicit; go 1.27.2
 github.com/AdmrlOS/edgewire
 github.com/AdmrlOS/edgewire/internal/accounting
@@ -41,8 +43,9 @@ github.com/AdmrlOS/edgewire/internal/session
 github.com/AdmrlOS/edgewire/internal/sessionpolicy
 github.com/AdmrlOS/edgewire/internal/signal
 github.com/AdmrlOS/edgewire/internal/transportcfg
+github.com/AdmrlOS/edgewire/internal/trustchain
 github.com/AdmrlOS/edgewire/internal/wirecodec
-# github.com/AdmrlOS/quic-go v0.64.0-admrl.6
+# github.com/AdmrlOS/quic-go v0.65.0-admrl.1
 ## explicit; go 1.26.0
 github.com/AdmrlOS/quic-go
 github.com/AdmrlOS/quic-go/internal/ackhandler

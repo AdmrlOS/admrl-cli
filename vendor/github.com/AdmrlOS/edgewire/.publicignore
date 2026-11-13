@@ -1,0 +1,37 @@
+# Paths that exist only in the private dev repo (AdmrlOS/edgewire-dev).
+# tools/publish-release.sh deletes everything matched here from the exported
+# tree before the release commit is made on the public repo.
+# Syntax: gitignore (evaluated with `git ls-files --others --ignored
+# --exclude-from`), patterns relative to the repo root.
+
+# --- release tooling (the script also removes these unconditionally) ---
+/.publicignore
+/tools/
+
+# --- raw lab evidence and measurement data ---------------------------------
+/docs/*.json
+/docs/*.jsonl
+/docs/*.csv
+
+# --- measurement, gate, acceptance and decision notes ----------------------
+/docs/adaptive-*
+/docs/deadline-*
+/docs/fec-*
+/docs/lossy-*
+/docs/outcome-reservation-*
+/docs/reservation-*
+/docs/sdk-acceptance.md
+/docs/transport-gates.*
+/docs/transport-matrix.*
+/docs/transport-remaining-followup.md
+/docs/transport-test-evidence.*
+
+# Running status ledgers (acceptance tables, scratch log names, exit codes).
+# docs/transport-evaluation.md is the public summary of the ledger below.
+/docs/reliability.md
+/docs/transport-evaluation-ledger.md
+
+# --- dev-only review fixtures ----------------------------------------------
+# Hand-run helpers that print interop/diagnostic snapshots for internal review.
+/testdata/identity-output/
+/testdata/private-interop-client/

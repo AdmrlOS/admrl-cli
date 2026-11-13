@@ -1,10 +1,14 @@
-AdmrlOS quic-go candidate
+AdmrlOS quic-go
 
-Exact source: github.com/AdmrlOS/quic-go v0.64.0-admrl.3
-Origin: e51d9b753eb68812e6831d9dfa2a019d20ead16c
+This repository is a fork of quic-go (https://github.com/quic-go/quic-go).
+quic-go is Copyright (c) 2016 the quic-go authors & Google, Inc. and is
+licensed under the MIT License; see LICENSE. All upstream copyright notices
+are retained. The quic-go logo and brand assets in assets/ are excluded from
+the MIT License; see assets/LICENSE.md.
 
-This fork retains upstream MIT licensing and all existing copyright notices.
-The Apache-2.0 SDK licence does not relicense this dependency.
-Admiral modifications are maintained by Admiral Operations Pty Ltd.
-Admiral co-founders include Daniel Ward and Alexander Turner; this is
-attribution, not a claim that either authored this candidate commit.
+The upstream release this fork is based on is recorded in tools/admrl/BASE.
+The AdmrlOS modifications (see "AdmrlOS patches" in README.md) are
+maintained by Admiral Operations Pty Ltd and are distributed under the same
+MIT License.
+
+This fork is not affiliated with or endorsed by the quic-go maintainers.

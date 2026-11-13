@@ -208,6 +208,7 @@ func (p *ICEPath) startGen(ctx context.Context, gen uint32, self bool, peer *sig
 	p.firstValidPair = time.Time{}
 	p.remoteCnt = 0
 	p.directTarget.Store(nil)
+	p.forgetPair()
 	if err := p.agent.Restart("", ""); err != nil {
 		cancel()
 		p.mu.Unlock()

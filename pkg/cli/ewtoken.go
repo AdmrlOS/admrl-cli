@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
+	"github.com/AdmrlOS/admiral-edgewire-platform/trust"
 	"os"
 	"time"
 
@@ -34,10 +35,14 @@ func (e *Env) orgID(explicit string) string {
 
 func (e *Env) ewSource(c *api.Client) *ewSource { return &ewSource{c: c} }
 
-// Renew and End serve the platform rescue lifecycle only.
+// Renew, RenewCert and End serve the platform rescue lifecycle only.
 func (s *ewSource) Renew(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (out rescue.SignedGrant, jwt string, err error) {
 	out, jwt, err = s.c.RenewEdgeWireWithJWT(ctx, sid, cur, natsPub)
 	return
+}
+
+func (s *ewSource) RenewCert(ctx context.Context, sid string, cur rescue.SignedGrant, natsPub string) (rescue.SignedGrant, *trust.SignedObject, string, error) {
+	return s.c.RenewEdgeWireWithCert(ctx, sid, cur, natsPub)
 }
 
 func (s *ewSource) End(ctx context.Context, sid string) error {

@@ -718,6 +718,10 @@ func (c *Conn) forwardPathEvents() {
 			if t == EventPathChanged && e.Generation > c.lastGen.Load() {
 				c.lastGen.Store(e.Generation)
 				c.Kick()
+			} else if t == EventPathChanged && e.Reason == path.ReasonDirectUpgrade {
+				// spec/paths.md section 3.1: an in-generation upgrade gets
+				// one kick too, so QUIC samples the new pair's RTT at once.
+				c.Kick()
 			}
 		case <-c.done:
 			return

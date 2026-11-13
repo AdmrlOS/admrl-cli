@@ -31,7 +31,7 @@ type Config struct {
 	// login names one. Empty means api.DefaultBaseURL.
 	APIURL string
 	// EdgeWireTrust, if set, replaces the embedded EdgeWire issuer keys
-	// (the JSON key list of ewtrust.ParseTrust) for the whole process;
+	// (a trust file: roots and legacy issuer entries) for the whole process;
 	// $ADMRL_EDGEWIRE_TRUST still wins. See ewtrust.SetOverride.
 	EdgeWireTrust []byte
 	// Extend, if set, is called with the root command after the built-in

@@ -80,7 +80,7 @@ func (t *devTransport) open(ctx context.Context) error {
 		src := e.ewSource(c)
 		s, err := sshproxy.OpenWith(ctx, issue, sshproxy.Options{
 			DeviceID: id, Mode: mode, NATSURL: t.f.natsURL, Log: t.logger, Debug: t.f.verbose, Quiet: true,
-			Name: t.target, Application: t.application(), Renew: src.Renew, End: src.End,
+			Name: t.target, Application: t.application(), RenewCert: src.RenewCert, End: src.End,
 		})
 		if api.IsStatus(err, 401) {
 			err = &reloginError{err: err, token: c.Token, base: c.BaseURL}

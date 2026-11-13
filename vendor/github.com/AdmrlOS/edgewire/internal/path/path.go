@@ -59,6 +59,11 @@ const (
 	EventFirstValidPair // first observed succeeded pair, before nomination
 )
 
+// ReasonDirectUpgrade is the Reason of an EventPathChanged that moved an
+// established generation to a better pair class (relay to direct, or to a
+// host-host pair) without a restart (spec/paths.md section 3.1).
+const ReasonDirectUpgrade = "direct upgrade"
+
 // Event is emitted on path changes.
 type Event struct {
 	Type   EventType

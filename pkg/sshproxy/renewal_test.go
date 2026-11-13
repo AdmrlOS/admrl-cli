@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"encoding/json"
+
 	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
+	"github.com/AdmrlOS/admiral-edgewire-platform/trust"
 
 	"github.com/nats-io/nats.go"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
@@ -32,8 +35,11 @@ func testRenewalReconnect(t *testing.T, mode Mode) {
 	issuerKey, _ := identity.Generate()
 	deviceKey, _ := identity.Generate()
 	iss := rescue.NewIssuer(issuerKey)
-	trust := rescue.NewTrustStore()
-	trust.Add(iss.KID, rescue.ScopeRescue, issuerKey.Public())
+	devTrust := rescue.NewTrustStore()
+	devTrust.Add(iss.KID, rescue.ScopeRescue, issuerKey.Public())
+	// The client holds only a rescue root: the open and every renewal must
+	// carry the issuer certificate, verified before the grant.
+	chain, cert := rootOnlyChain(t, issuerKey)
 	var first rescue.SignedGrant
 	hostDone := make(chan struct{})
 	issue := func(_ context.Context, dev string, k api.SessionKeys) (*api.SSHSession, error) {
@@ -57,7 +63,7 @@ func testRenewalReconnect(t *testing.T, mode Mode) {
 		answer := make(chan rescue.ICEInfo, 1)
 		go func() {
 			defer close(hostDone)
-			h, err := rescue.Accept(ctx, sg, sig, nil, rescue.HostOptions{Key: deviceKey, Trust: trust, Application: g.Application, IncludeLoopback: true, Answer: func(i rescue.ICEInfo) error { answer <- i; return nil }})
+			h, err := rescue.Accept(ctx, sg, sig, nil, rescue.HostOptions{Key: deviceKey, Trust: devTrust, Application: g.Application, IncludeLoopback: true, Answer: func(i rescue.ICEInfo) error { answer <- i; return nil }})
 			if err != nil {
 				return
 			}
@@ -72,28 +78,28 @@ func testRenewalReconnect(t *testing.T, mode Mode) {
 		}()
 		select {
 		case ice := <-answer:
-			return &api.SSHSession{SignedGrant: &sg, DeviceICE: &ice, SessionID: g.SID, NATSURLs: []string{url}, NATSJWT: initialJWT, InboxPrefix: "_INBOX." + g.SID}, nil
+			return &api.SSHSession{SignedGrant: &sg, IssuerCert: &cert, DeviceICE: &ice, SessionID: g.SID, NATSURLs: []string{url}, NATSJWT: initialJWT, InboxPrefix: "_INBOX." + g.SID}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 	var renewed atomic.Bool
-	s, err := OpenWith(ctx, issue, Options{DeviceID: devID, Application: rescue.ApplicationWorkloadExec, Mode: mode, Trust: trust, Insecure: true, Loopback: true, Renew: func(renewCtx context.Context, _ string, _ rescue.SignedGrant, _ string) (rescue.SignedGrant, string, error) {
+	s, err := OpenWith(ctx, issue, Options{DeviceID: devID, Application: rescue.ApplicationWorkloadExec, Mode: mode, Trust: chain, Insecure: true, Loopback: true, RenewCert: func(renewCtx context.Context, _ string, _ rescue.SignedGrant, _ string) (rescue.SignedGrant, *trust.SignedObject, string, error) {
 		if api.OrgFrom(renewCtx) != devID {
 			t.Error("renewal lost verified grant organisation")
 		}
 		var wire map[string]any
 		if err := rescue.Unmarshal(first.Grant, &wire); err != nil {
-			return rescue.SignedGrant{}, "", err
+			return rescue.SignedGrant{}, nil, "", err
 		}
 		wire["exp"] = time.Now().Add(5 * time.Minute).Unix()
 		raw, err := rescue.Marshal(wire)
 		if err != nil {
-			return rescue.SignedGrant{}, "", err
+			return rescue.SignedGrant{}, nil, "", err
 		}
 		next, err := iss.SignRaw(raw)
 		renewed.Store(true)
-		return next, rotatedJWT, err
+		return next, &cert, rotatedJWT, err
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -173,4 +179,23 @@ func testRenewalReconnect(t *testing.T, mode Mode) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// rootOnlyChain is a client chain holding only a fresh rescue root, and that
+// root's certificate for issuer.
+func rootOnlyChain(t *testing.T, issuer *identity.Keypair) (*rescue.Chain, trust.SignedObject) {
+	t.Helper()
+	root, _ := identity.Generate()
+	ed, ml := root.Public().B64()
+	file, _ := json.Marshal([]map[string]any{{"kid": rescue.KID(root.Public()), "scope": rescue.ScopeRescue, "role": "root", "ed25519": ed, "mldsa65": ml}})
+	chain, err := rescue.NewChain(file, rescue.ChainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert, err := trust.SignCert(root, trust.IssuerCert{V: 1, KID: rescue.KID(issuer.Public()), Scope: rescue.ScopeRescue, Pub: issuer.Public(), Serial: 1, NBF: now.Add(-time.Hour).Unix(), EXP: now.Add(24 * time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chain, cert
 }

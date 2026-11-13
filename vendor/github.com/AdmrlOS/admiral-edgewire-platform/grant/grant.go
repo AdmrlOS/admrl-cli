@@ -9,6 +9,7 @@ type Issuer = impl.Issuer
 type TrustStore = impl.TrustStore
 type TrustedKey = impl.TrustedKey
 type TrustEntry = impl.TrustEntry
+type TrustConfig = impl.TrustConfig
 type ICEServer = impl.ICEServer
 type Paths = impl.Paths
 type Limits = impl.Limits
@@ -22,6 +23,7 @@ var NewIssuer = impl.NewIssuer
 var NewTrustStore = impl.NewTrustStore
 var NewTrustEntry = impl.NewTrustEntry
 var ParseTrustJSON = impl.ParseTrustJSON
+var ParseTrustConfig = impl.ParseTrustConfig
 var LoadTrustFile = impl.LoadTrustFile
 var Marshal = impl.Marshal
 var Unmarshal = impl.Unmarshal
@@ -56,6 +58,9 @@ const (
 	DefaultStreams             = impl.DefaultStreams
 	PresetDefault              = impl.PresetDefault
 	PresetBulk                 = impl.PresetBulk
+	RoleRoot                   = impl.RoleRoot
+	RoleIssuer                 = impl.RoleIssuer
+	MaxRootsPerScope           = impl.MaxRootsPerScope
 )
 
 var (

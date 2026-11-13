@@ -3,6 +3,7 @@ package sshproxy
 import (
 	"context"
 	"errors"
+	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
 	"log"
 	"strings"
@@ -113,7 +114,9 @@ func TestDefaultName(t *testing.T) {
 
 // A session without Options.Application never dials: there is no default.
 func TestConnectNeedsApplication(t *testing.T) {
-	s := &Session{opts: Options{DeviceID: devID, Trust: rescue.NewTrustStore()}, cred: &api.SSHSession{SignedGrant: &rescue.SignedGrant{}}}
+	k, _ := identity.Generate()
+	chain, _ := rootOnlyChain(t, k)
+	s := &Session{opts: Options{DeviceID: devID, Trust: chain}, cred: &api.SSHSession{SignedGrant: &rescue.SignedGrant{}}}
 	if _, _, err := s.connect(context.Background()); err == nil || !strings.Contains(err.Error(), "no rescue application") {
 		t.Fatalf("err = %v", err)
 	}

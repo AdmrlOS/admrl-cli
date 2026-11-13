@@ -177,6 +177,14 @@ func Verify(t *grant.TrustStore, sg grant.SignedGrant) (*grant.Grant, error) {
 		return nil, grant.Bad("scope %q signed by %q key", g.Scope, k.Scope)
 	}
 	now := t.Clock()
+	// spec/trust.md section 3.3: the issuer entry must be inside its own
+	// window and must cover the grant's exp.
+	if !k.Usable(now) {
+		return nil, fmt.Errorf("%w: kid %q outside its trust window", grant.ErrUnknown, sg.KID)
+	}
+	if !k.Covers(g.EXP) {
+		return nil, grant.Bad("grant exp %d beyond issuer entry not_after %d", g.EXP, k.NotAfter)
+	}
 	if now.Add(grant.MaxSkew).Unix() < g.NBF {
 		return nil, grant.Bad("not yet valid")
 	}

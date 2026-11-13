@@ -24,8 +24,15 @@ closure remain release gates.
 - Typed terminal SDK errors retain their kind/code/cause and get actionable
   messages for revocation, expiry, authentication, no path and connection loss.
   SDK AppTx/AppRx are connection-local; other counters remain session diagnostics.
-- Embedded production PUBLIC roots moved unchanged to `pkg/ewtrust` (formerly `internal/ewtrust`).
-  `ADMRL_EDGEWIRE_TRUST` replaces them; an empty override fails closed.
+- `pkg/ewtrust` embeds the production trust file (SDK `spec/trust.md` 5.3): two
+  roots per scope and the legacy issuer entries bounded by `not_after`
+  2027-11-01. Customer sessions hand it to the SDK, which verifies `issuer_cert`;
+  rescue sessions (exec, shell, dev, files and their renewals) verify
+  `issuer_cert` with `ewtrust.VerifyRescue` before the grant. A certificate from
+  a root the CLI does not hold is ignored (the grant must verify through a
+  legacy entry); any other certificate failure refuses the session.
+  `ADMRL_EDGEWIRE_TRUST` replaces the file entirely (old role-less files still
+  load); an empty override fails closed. Revocation state is not persisted.
 - SDK slog events print degradation, recovery, signalling reconnect and renewal
   retries. Path snapshots print one deduplicated endpoint line; Enter/Ctrl-T
   prints current path, uptime and RTT.

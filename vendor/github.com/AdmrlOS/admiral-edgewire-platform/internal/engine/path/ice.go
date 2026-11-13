@@ -79,7 +79,11 @@ type ICEConfig struct {
 	// in addition to the built-in policy; return false to refuse it. nil
 	// means the built-in policy only.
 	RemoteAddrFilter func(net.IP) bool
-	Logger           *slog.Logger
+	// NoDirectUpgrade switches off the controlling agent's direct-path upgrade
+	// probing (spec/paths.md section 3.1). It models an endpoint without it;
+	// production callers leave it false.
+	NoDirectUpgrade bool
+	Logger          *slog.Logger
 }
 
 // DefaultInterfaceFilter excludes container, overlay and VPN interfaces.
@@ -143,6 +147,16 @@ type ICEPath struct {
 	turnAddrs map[netip.Addr]struct{}
 	recOnce   sync.Once
 	wake      chan struct{} // nudges the recovery loop
+
+	// Direct-path upgrade (upgrade.go).
+	upFirst, upHold, upMax time.Duration
+	upProbes               atomic.Int64
+	upNudge                chan struct{}
+	lastPair               string // generation and endpoints of the last EventPathChanged (selMu)
+	lastClass              int    // pair class of lastPair (selMu)
+	// legacyPairEvents (tests) reproduces the event behaviour of an endpoint
+	// built before the upgrade: every selection callback is a path change.
+	legacyPairEvents bool
 }
 
 // Limits on what a peer can make us do through signalling.
@@ -165,7 +179,8 @@ func NewICE(cfg ICEConfig) (*ICEPath, error) {
 	if lg == nil {
 		lg = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	p := &ICEPath{cfg: cfg, log: lg, connected: make(chan struct{}), closed: make(chan struct{}), events: make(chan Event, 32), now: time.Now, wake: make(chan struct{}, 1)}
+	p := &ICEPath{cfg: cfg, log: lg, connected: make(chan struct{}), closed: make(chan struct{}), events: make(chan Event, 32), now: time.Now, wake: make(chan struct{}, 1),
+		upFirst: upgradeFirst, upHold: upgradeHold, upMax: upgradeMax, upNudge: make(chan struct{}, 1)}
 	p.packets = make(chan directPacket, 256)
 	p.readChanged = make(chan struct{})
 	p.info.Store(Info{Kind: Direct})
@@ -231,6 +246,12 @@ func NewICE(cfg ICEConfig) (*ICEPath, error) {
 	if cfg.IncludeLoopback {
 		opts = append(opts, ice.WithIncludeLoopback())
 	}
+	if p.upgradeEnabled() {
+		// Lets upgradeLoop send renomination requests (spec/paths.md 3.1).
+		// Initial nomination is unchanged: regular nomination never carries
+		// the attribute, and pion's automatic renomination stays off.
+		opts = append(opts, ice.WithRenomination(ice.DefaultNominationValueGenerator()))
+	}
 	if cfg.Net != nil {
 		opts = append(opts, ice.WithNet(cfg.Net))
 	} else {
@@ -285,7 +306,7 @@ func (p *ICEPath) onState(s ice.ConnectionState) {
 	switch s {
 	case ice.ConnectionStateConnected:
 		p.connOnce.Do(func() { close(p.connected) })
-		p.recOnce.Do(func() { go p.recoverLoop(); go p.netLoop() })
+		p.recOnce.Do(p.startLoops)
 		p.kick()
 	case ice.ConnectionStateDisconnected:
 		// Not torn down: ICE often recovers, and QUIC survives a short gap.
@@ -332,12 +353,41 @@ func (p *ICEPath) wasConnected() bool {
 
 func (p *ICEPath) onPair(l, r ice.Candidate) {
 	p.observeCurrentValidPairs()
-	info := p.storePair(l, r)
 	gen := p.gen.Load()
-	emit(p.events, Event{Type: EventPathChanged, Info: info, Generation: gen})
+	key := strconv.FormatUint(uint64(gen), 10) + "|" + l.String() + "|" + r.String()
+	p.selMu.Lock()
+	prev, prevClass := p.lastPair, p.lastClass
+	p.lastPair, p.lastClass = key, p.pairClass(l, r)
+	p.selMu.Unlock()
+	// A renomination that confirms the pair already in use (spec/paths.md
+	// section 3.1) re-runs pion's selection callback; it is not a change.
+	if key == prev && !p.legacyPairEvents {
+		return
+	}
+	info := p.storePair(l, r)
+	reason := ""
+	if !p.legacyPairEvents && prev != "" && strings.HasPrefix(prev, strconv.FormatUint(uint64(gen), 10)+"|") && p.pairClass(l, r) > prevClass {
+		reason = ReasonDirectUpgrade
+	}
+	emit(p.events, Event{Type: EventPathChanged, Info: info, Reason: reason, Generation: gen})
 	if info.Kind.Relayed() {
 		emit(p.events, Event{Type: EventDegraded, Info: info, Reason: "relayed path: " + info.Kind.String(), Generation: gen})
 	}
+}
+
+// startLoops starts the per-path background loops once data can flow.
+func (p *ICEPath) startLoops() {
+	go p.recoverLoop()
+	go p.netLoop()
+	go p.upgradeLoop()
+}
+
+// forgetPair makes the next selection callback report a path change even for
+// the same pair (after silence or an agent restart within a generation).
+func (p *ICEPath) forgetPair() {
+	p.selMu.Lock()
+	p.lastPair = ""
+	p.selMu.Unlock()
 }
 
 // storePair classifies the selected pair and records it (Path, trigger T1's

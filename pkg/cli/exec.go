@@ -246,7 +246,7 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 		src := e.ewSource(c)
 		s, err := sshproxy.OpenWith(ctx, issue(c), sshproxy.Options{
 			DeviceID: id, Mode: mode, NATSURL: f.natsURL, Log: logger, Debug: f.verbose, Quiet: true,
-			Name: "exec", Application: kind.Application, Renew: src.Renew, End: src.End,
+			Name: "exec", Application: kind.Application, RenewCert: src.RenewCert, End: src.End,
 		})
 		if api.IsStatus(err, 401) {
 			err = &reloginError{err: err, token: c.Token, base: c.BaseURL}
@@ -284,7 +284,10 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 	if err != nil {
 		return err
 	}
-	g, err := rescue.Verify(trust, *cred.SignedGrant)
+	g, err := ewtrust.VerifyRescue(trust, cred.IssuerCert, *cred.SignedGrant)
+	if errors.Is(err, ewtrust.ErrAuthFailed) {
+		return err
+	}
 	if err != nil || g.Application != kind.Application || len(g.Targets) != 1 || g.Targets[0] != kind.Target {
 		return errors.New("the API granted a different kind of session than requested; refusing")
 	}

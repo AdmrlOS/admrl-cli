@@ -10,6 +10,7 @@ import (
 
 	"github.com/AdmrlOS/edgewire/internal/grant"
 	"github.com/AdmrlOS/edgewire/internal/signal"
+	"github.com/AdmrlOS/edgewire/internal/trustchain"
 )
 
 type apiClient struct{ http *http.Client }
@@ -91,16 +92,18 @@ type tokenInfo struct {
 	Subject   struct{ Kind, ID string } `json:"subject"`
 }
 type offer struct {
-	SID      string            `json:"session_id"`
-	Signed   grant.SignedGrant `json:"signed_grant"`
-	ICE      signal.ICEInfo    `json:"device_ice"`
-	Services []signal.Service  `json:"services"`
-	URLs     []string          `json:"nats_urls"`
-	JWT      string            `json:"nats_jwt"`
-	Inbox    string            `json:"inbox_prefix"`
+	SID      string                   `json:"session_id"`
+	Signed   grant.SignedGrant        `json:"signed_grant"`
+	Cert     *trustchain.SignedObject `json:"issuer_cert"`
+	ICE      signal.ICEInfo           `json:"device_ice"`
+	Services []signal.Service         `json:"services"`
+	URLs     []string                 `json:"nats_urls"`
+	JWT      string                   `json:"nats_jwt"`
+	Inbox    string                   `json:"inbox_prefix"`
 }
 type successor struct {
-	Signed   grant.SignedGrant `json:"signed_grant"`
-	JWT      string            `json:"nats_jwt"`
-	Services []signal.Service  `json:"services"`
+	Signed   grant.SignedGrant        `json:"signed_grant"`
+	Cert     *trustchain.SignedObject `json:"issuer_cert"`
+	JWT      string                   `json:"nats_jwt"`
+	Services []signal.Service         `json:"services"`
 }
