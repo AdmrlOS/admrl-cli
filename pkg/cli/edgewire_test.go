@@ -1,0 +1,555 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/AdmrlOS/admiral-edgewire-platform/device"
+	"github.com/AdmrlOS/admiral-edgewire-platform/grant"
+	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/issuer"
+	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
+	"github.com/AdmrlOS/admiral-edgewire-platform/signal"
+	"github.com/AdmrlOS/edgewire"
+	"github.com/nats-io/nats.go"
+	"github.com/qdynamicsco/admrl-cli/internal/execclient/exectest"
+	"github.com/qdynamicsco/admrl-cli/internal/execproto"
+)
+
+// ewFixture is a fake API whose session endpoints act as the backend does:
+// they mint a grant for the request's client_pub, have a loopback device
+// (the library's server) accept it over NATS, and return the reply.
+type ewFixture struct {
+	api           *docAPI
+	requests      chan map[string]any
+	exchanges     *atomic.Int32
+	host          *device.Server
+	renewals      atomic.Int32
+	shortCustomer bool
+
+	// Exec device behaviour and deliberately wrong grants, set per test.
+	mu         sync.Mutex
+	execScript func(execproto.StartRequest, io.ReadWriter)
+	forceApp   string // grant this rescue application instead of workload-exec
+	forceMode  string // report this mode instead of "workload"
+}
+
+// setExecScript sets what the fake device does on an exec stream.
+func (f *ewFixture) setExecScript(sc func(execproto.StartRequest, io.ReadWriter)) {
+	f.mu.Lock()
+	f.execScript = sc
+	f.mu.Unlock()
+}
+
+func newEWFixture(t *testing.T) *ewFixture {
+	t.Helper()
+	d := newDocAPI(t)
+	d.devicesByName()
+	url := startNATS(t)
+	nc, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+
+	// Device-side targets: tcp echo for web, an exec script for exec.
+	echo := listen(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
+	f := &ewFixture{api: d, requests: make(chan map[string]any, 8)}
+	execL := listen(t, func(c net.Conn) {
+		exectest.Serve(func(st execproto.StartRequest, rw io.ReadWriter) {
+			f.mu.Lock()
+			sc := f.execScript
+			f.mu.Unlock()
+			if sc == nil {
+				exectest.Started(rw, false)
+				_ = execproto.Write(rw, execproto.TypeStdout, []byte("out\n"))
+				exectest.Exit(rw, 3, 0)
+				return
+			}
+			sc(st, rw)
+		})(c)
+	})
+
+	// One issuer per scope, as in production; the CLI trusts them through
+	// ADMRL_EDGEWIRE_TRUST (test issuers replace the embedded production roots).
+	issuers := map[string]*grant.Issuer{}
+	trust := grant.NewTrustStore()
+	rescueTrust := rescue.NewTrustStore()
+	rescueIssuer := rescue.NewIssuer(mustv(identity.Generate()))
+	var keyFile []map[string]string
+	for _, scope := range []string{grant.ScopeStandard} {
+		iss := grant.NewIssuer(mustv(identity.Generate()))
+		if err := trust.Add(iss.KID, scope, iss.Key.Public()); err != nil {
+			t.Fatal(err)
+		}
+		ed, ml := iss.Key.Public().B64()
+		keyFile = append(keyFile, map[string]string{"kid": iss.KID, "scope": scope, "ed25519": ed, "mldsa65": ml})
+		issuers[scope] = iss
+	}
+	rescueTrust.Add(rescueIssuer.KID, rescue.ScopeRescue, rescueIssuer.Key.Public())
+	ed, ml := rescueIssuer.Key.Public().B64()
+	keyFile = append(keyFile, map[string]string{"kid": rescueIssuer.KID, "scope": rescue.ScopeRescue, "ed25519": ed, "mldsa65": ml})
+	kb, _ := json.Marshal(keyFile)
+	kp := filepath.Join(t.TempDir(), "trust.json")
+	if err := os.WriteFile(kp, kb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ADMRL_EDGEWIRE_TRUST", kp)
+	devKey := mustv(identity.Generate())
+	session := func(kind string) http.HandlerFunc {
+		isExec := kind == "exec"
+		return func(w http.ResponseWriter, r *http.Request) {
+			type clientPubJSON struct {
+				Ed25519 string `json:"ed25519"`
+				MLDSA65 string `json:"mldsa65"`
+			}
+			// docAPI has already drained r.Body; its record is the last request.
+			d.mu.Lock()
+			raw := []byte(d.reqs[len(d.reqs)-1].Body)
+			d.mu.Unlock()
+			var body struct {
+				Targets   []string       `json:"targets"`
+				ClientPub *clientPubJSON `json:"client_pub"`
+			}
+			switch kind {
+			case "exec":
+				// The backend's cliExecRequest, decoded strictly
+				// (decodeCLIBody): any extra field, such as targets, is a 400.
+				var strict struct {
+					DeviceID  string         `json:"device_id"`
+					PubKey    string         `json:"pub_key"`
+					ClientPub *clientPubJSON `json:"client_pub"`
+					NATSPub   string         `json:"nats_pub"`
+					Service   string         `json:"service"`
+				}
+				dec := json.NewDecoder(bytes.NewReader(raw))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&strict); err != nil {
+					reply(w, 400, "invalid request body", nil)
+					return
+				}
+				if strict.PubKey == "" || strict.DeviceID == "" {
+					reply(w, 400, "device_id must be a device UUID, pub_key a valid session public key", nil)
+					return
+				}
+				body.ClientPub = strict.ClientPub
+			default:
+				_ = json.Unmarshal(raw, &body)
+			}
+			var all map[string]any
+			_ = json.Unmarshal(raw, &all)
+			select {
+			case f.requests <- all:
+			default:
+			}
+			if body.ClientPub == nil {
+				reply(w, 400, "client_pub required", nil)
+				return
+			}
+			cpub, err := identity.ParseB64(body.ClientPub.Ed25519, body.ClientPub.MLDSA65)
+			if err != nil {
+				reply(w, 400, err.Error(), nil)
+				return
+			}
+			f.mu.Lock()
+			app, mode := f.forceApp, f.forceMode
+			f.mu.Unlock()
+			if app == "" {
+				app = rescue.ApplicationWorkloadExec
+			}
+			if mode == "" {
+				mode = "workload"
+			}
+			sg, g, err := rescue.MintGrant(rescueIssuer, rescue.MintParams{Application: app, Org: testOrg, Dev: testDevice, Principal: "user:u1", ClientPub: cpub, DevicePub: devKey.Public(), NATS: true, TTL: 10 * time.Minute})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			sig, err := rescue.NewNATS(nc, rescue.SideDevice, g.Dev, g.SID)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			answer := make(chan rescue.ICEInfo, 1)
+			go func() {
+				sess, err := rescue.Accept(context.Background(), sg, sig, nil, rescue.HostOptions{Trust: rescueTrust, Key: devKey, Application: g.Application, IncludeLoopback: true, Answer: func(i rescue.ICEInfo) error { answer <- i; return nil }})
+				if err != nil {
+					return
+				}
+				defer sess.Close()
+				stream, err := sess.AcceptStream(context.Background())
+				if err != nil {
+					return
+				}
+				defer stream.Close()
+				addr := echo
+				if isExec {
+					addr = execL
+				}
+				remote, err := net.Dial("tcp", addr)
+				if err != nil {
+					return
+				}
+				defer remote.Close()
+				go io.Copy(remote, stream)
+				io.Copy(stream, remote)
+				// Wait for client acknowledgement/close rather than truncating queued response bytes.
+				select {
+				case <-sess.Done():
+				case <-time.After(5 * time.Second):
+				}
+			}()
+
+			select {
+			case ice := <-answer:
+				resp := map[string]any{
+					"session_id": g.SID, "device_id": g.Dev, "device_name": "edge-1", "signed_grant": sg, "device_ice": ice,
+					"nats_urls": []string{url}, "nats_jwt": "eyJ0eX...kifQ.e30.c2ln", "inbox_prefix": "_INBOX." + g.SID,
+					"expires_at": time.Unix(g.EXP, 0),
+				}
+				if isExec {
+					resp["mode"] = mode
+				}
+				reply(w, 200, "ok", resp)
+			case <-time.After(10 * time.Second):
+				reply(w, 504, "device_unreachable", nil)
+			}
+		}
+	}
+	d.on("POST /v1/cli/workload/exec/session", session("exec"))
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { udp.Close() })
+	go func() {
+		b := make([]byte, 65535)
+		for {
+			n, a, err := udp.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			udp.WriteTo(b[:n], a)
+		}
+	}()
+	host, err := device.Serve(context.Background(), device.Config{DeviceID: testDevice, Key: devKey, Trust: trust, Signal: device.NATS{Conn: nc}, IncludeLoopback: true, Resolve: func(context.Context, device.ResolveRequest) (device.Binding, error) {
+		return &cliBinding{tcp: echo, udp: udp.LocalAddr().String()}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { host.Close() })
+	f.host = host
+	d.on("POST /v1/edgewire/sessions", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		raw := d.reqs[len(d.reqs)-1].Body
+		d.mu.Unlock()
+		var req struct {
+			Device  string   `json:"device_id"`
+			Targets []string `json:"targets"`
+			NATS    string   `json:"nats_pub"`
+			Pub     struct {
+				Ed string `json:"ed25519"`
+				ML string `json:"mldsa65"`
+			} `json:"client_pub"`
+			Liveness  string          `json:"liveness"`
+			ClientICE *signal.ICEInfo `json:"client_ice,omitempty"`
+		}
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			t.Error(err)
+			reply(w, 400, "bad body", nil)
+			return
+		}
+		if !validFixtureClientICE(req.ClientICE) {
+			reply(w, 400, "invalid client_ice", nil)
+			return
+		}
+		pub, err := identity.ParseB64(req.Pub.Ed, req.Pub.ML)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		now, ttl := time.Now(), time.Minute
+		f.mu.Lock()
+		short := f.shortCustomer
+		f.mu.Unlock()
+		if short {
+			now, ttl = now.Add(-6*time.Second), 9*time.Second
+		}
+		sg, g, err := issuer.MintGrant(issuers[grant.ScopeStandard], issuer.MintParams{Now: now, Org: testOrg, Dev: testDevice, Principal: "user:u1", ClientPub: pub, DevicePub: devKey.Public(), Targets: req.Targets, TTL: ttl})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		d.on("POST /v1/edgewire/sessions/"+g.SID+"/renew", func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer admrl_ew_") || r.Header.Get("X-Organization-ID") != testOrg {
+				t.Error("customer renewal auth/org")
+			}
+			d.mu.Lock()
+			raw := d.reqs[len(d.reqs)-1].Body
+			d.mu.Unlock()
+			var body struct {
+				Signed grant.SignedGrant `json:"signed_grant"`
+				NATS   string            `json:"nats_pub"`
+			}
+			dec := json.NewDecoder(strings.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&body); err != nil {
+				t.Error(err)
+				reply(w, 400, "bad body", nil)
+				return
+			}
+			old, err := trust.Verify(body.Signed)
+			if err != nil {
+				t.Error(err)
+				reply(w, 403, "bad grant", nil)
+				return
+			}
+			next, ng, err := issuer.Renew(issuers[grant.ScopeStandard], issuer.Reissue{Old: old, HighestRev: old.Rev, SID: old.SID, Principal: old.Principal, Now: time.Now(), TTL: time.Minute})
+			if err != nil {
+				t.Error(err)
+				reply(w, 500, "renew", nil)
+				return
+			}
+			f.renewals.Add(1)
+			reply(w, 200, "ok", map[string]any{"signed_grant": next, "nats_jwt": "renewed-customer-jwt", "expires_at": ng.EXP})
+		})
+		rawGrant, _ := grant.Marshal(sg)
+		opened := host.Open(r.Context(), rawGrant)
+		if !opened.OK {
+			t.Errorf("open: %+v", opened)
+			reply(w, 500, "open failed", nil)
+			return
+		}
+		select {
+		case f.requests <- map[string]any{"targets": req.Targets}:
+		default:
+		}
+		reply(w, 200, "ok", map[string]any{"session_id": g.SID, "signed_grant": sg, "device_ice": opened.ICE, "services": []signal.Service{{Name: req.Targets[0], Protocol: func() string {
+			if req.Targets[0] == "udp" {
+				return "udp"
+			}
+			return "tcp"
+		}()}}, "nats_urls": []string{url}, "nats_jwt": "jwt", "inbox_prefix": "_INBOX." + g.SID})
+	})
+	f.exchanges = d.exchangeRoute(t)
+	return f
+}
+
+func mustv[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func listen(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); serve(c) }()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func (f *ewFixture) body(t *testing.T) map[string]any {
+	t.Helper()
+	select {
+	case b := <-f.requests:
+		return b
+	case <-time.After(5 * time.Second):
+		t.Fatal("no session request")
+		return nil
+	}
+}
+
+func TestEdgewireStdio(t *testing.T) {
+	f := newEWFixture(t)
+	var out lockedBuf
+	code, errs := runWith(t, io.NopCloser(strings.NewReader("hello")), &out, "edgewire", "stdio", "edge-1", "web")
+	if code != 0 || out.String() != "hello" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errs)
+	}
+	b := f.body(t)
+	if ts, _ := b["targets"].([]string); len(ts) != 1 || ts[0] != "web" {
+		t.Errorf("request %v", b)
+	}
+
+}
+
+func TestEdgewireForward(t *testing.T) {
+	f := newEWFixture(t)
+	pl, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := pl.Addr().String()
+	pl.Close()
+
+	e := &Env{stdin: emptyStdin(), stdout: io.Discard, stderr: &lockedBuf{}, now: time.Now}
+	if err := e.needStore(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.ctx = ctx
+	done := make(chan error, 1)
+	go func() { done <- e.edgewireCmd(ctx, []string{"forward", "edge-1", "web", addr}) }()
+
+	var c net.Conn
+	var err error
+	for i := 0; i < 200; i++ {
+		if c, err = net.Dial("tcp", addr); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Write([]byte("proxy"))
+	buf := make([]byte, 5)
+	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "proxy" {
+		t.Fatalf("%q %v", buf, err)
+	}
+	c.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("forward did not stop")
+	}
+	_ = f.body(t)
+	if !strings.Contains(e.stderr.(*lockedBuf).String(), "forwarding") {
+		t.Errorf("stderr %q", e.stderr.(*lockedBuf).String())
+	}
+}
+
+func TestParsePriority(t *testing.T) {
+	for in, want := range map[string]edgewire.Priority{
+		"": edgewire.Normal, "normal": edgewire.Normal, "low": edgewire.Low,
+		"HIGH": edgewire.High,
+	} {
+		if got, err := parsePriority(in); err != nil || got != want {
+			t.Errorf("%q: %v %v", in, got, err)
+		}
+	}
+	if _, err := parsePriority("urgent"); err == nil {
+		t.Error("invalid priority accepted")
+	}
+}
+
+func TestEdgewirePriorityFlag(t *testing.T) {
+	newEWFixture(t)
+	for _, mode := range []string{"stdio", "forward"} {
+		args := []string{"edgewire", mode, "--priority", "urgent", "edge-1", "web"}
+		if mode == "forward" {
+			args = append(args, "127.0.0.1:0")
+		}
+		if code, errs := runWith(t, emptyStdin(), io.Discard, args...); code != 2 || !strings.Contains(errs, "--priority") {
+			t.Errorf("%s: code=%d err=%q", mode, code, errs)
+		}
+	}
+	var out lockedBuf
+	if code, errs := runWith(t, io.NopCloser(strings.NewReader("hi")), &out, "edgewire", "stdio", "--priority", "high", "edge-1", "web"); code != 0 || out.String() != "hi" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errs)
+	}
+}
+
+func TestEdgewireUsageAndAPIErrors(t *testing.T) {
+	f := newEWFixture(t)
+	for _, args := range [][]string{
+		{"edgewire", "bogus"}, {"edgewire", "stdio", "edge-1"}, {"edgewire", "forward", "edge-1", "web"},
+		{"edgewire", "stdio", "--relay", "--direct", "edge-1", "web"},
+	} {
+		if code, _ := runWith(t, emptyStdin(), io.Discard, args...); code != 2 {
+			t.Errorf("%v: code %d", args, code)
+		}
+	}
+	f.api.on("POST /v1/edgewire/sessions", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 403, "edgewire_not_entitled", nil)
+	})
+	code, errs := runWith(t, emptyStdin(), io.Discard, "edgewire", "stdio", "edge-1", "web")
+	if code != 1 || !strings.Contains(errs, "not_authorised") {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+func TestExecOverEdgeWire(t *testing.T) {
+	f := newEWFixture(t)
+	var out lockedBuf
+	code, errs := runWith(t, emptyStdin(), &out, "exec", "edge-1", "--relay", "--", "ls")
+	if code != 3 || out.String() != "out\n" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errs)
+	}
+	b := f.body(t)
+	if _, has := b["targets"]; has || b["pub_key"] == nil || b["nats_pub"] != nil || b["debug"] != nil || b["client_pub"] == nil {
+		t.Errorf("request %v", b)
+	}
+}
+
+type cliBinding struct{ tcp, udp string }
+
+func (b *cliBinding) Services() []device.Service {
+	return []device.Service{{Name: "web", Protocol: "tcp"}, {Name: "udp", Protocol: "udp"}}
+}
+func (b *cliBinding) Dial(ctx context.Context, name string) (net.Conn, error) {
+	if name == "udp" {
+		return (&net.Dialer{}).DialContext(ctx, "udp", b.udp)
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", b.tcp)
+}
+func (b *cliBinding) Done() <-chan struct{} { return nil }
+func (b *cliBinding) Close()                {}
+
+// --org must win over the saved login's organisation when the device is given
+// by UUID (that path skipped the docClient org resolution).
+func TestEdgewireOrgFlagWinsForUUIDDevice(t *testing.T) {
+	f := newEWFixture(t)
+	path := filepath.Join(os.Getenv("ADMRL_CONFIG_DIR"), "credentials.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creds map[string]any
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		t.Fatal(err)
+	}
+	creds["org"] = "00000000-0000-4000-8000-000000000000"
+	b, _ := json.Marshal(creds)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out lockedBuf
+	code, errs := runWith(t, io.NopCloser(strings.NewReader("hello")), &out, "edgewire", "stdio", "--org", testOrg, testDevice, "web")
+	if code != 0 || out.String() != "hello" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errs)
+	}
+	rs := f.api.requests("POST", "/v1/edgewire/sessions")
+	if len(rs) == 0 || rs[0].Header.Get("X-Organization-ID") != testOrg {
+		t.Fatalf("session org header: %+v", rs)
+	}
+}

@@ -1,0 +1,270 @@
+// Package identity holds the hybrid Ed25519 + ML-DSA-65 keypair used by
+// devices, clients and grant issuers, and the channel-bound Auth message.
+package identity
+
+import (
+	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/fxamacker/cbor/v2"
+)
+
+// PublicKey is the hybrid public key as it appears in a grant.
+type PublicKey struct {
+	Ed25519 []byte `cbor:"ed25519" json:"ed25519"`
+	MLDSA65 []byte `cbor:"mldsa65" json:"mldsa65"`
+}
+
+// ParseB64 decodes a public key from padded URL-safe base64 (base64.URLEncoding,
+// as used by the Admiral device-auth API) and validates it.
+func ParseB64(ed25519, mldsa65 string) (PublicKey, error) {
+	ed, err := base64.URLEncoding.DecodeString(ed25519)
+	if err != nil {
+		return PublicKey{}, fmt.Errorf("identity: ed25519 key: %w", err)
+	}
+	ml, err := base64.URLEncoding.DecodeString(mldsa65)
+	if err != nil {
+		return PublicKey{}, fmt.Errorf("identity: mldsa65 key: %w", err)
+	}
+	p := PublicKey{Ed25519: ed, MLDSA65: ml}
+	if err := p.Validate(); err != nil {
+		return PublicKey{}, err
+	}
+	return p, nil
+}
+
+// B64 encodes the key halves as padded URL-safe base64 (inverse of ParseB64).
+func (p PublicKey) B64() (ed25519, mldsa65 string) {
+	return base64.URLEncoding.EncodeToString(p.Ed25519), base64.URLEncoding.EncodeToString(p.MLDSA65)
+}
+
+// Signature carries both signatures; a verifier requires both.
+type Signature struct {
+	Ed25519 []byte `cbor:"sig_ed25519" json:"sig_ed25519"`
+	MLDSA65 []byte `cbor:"sig_mldsa65" json:"sig_mldsa65"`
+}
+
+// Equal reports whether two public keys are byte-identical.
+func (p PublicKey) Equal(o PublicKey) bool {
+	return string(p.Ed25519) == string(o.Ed25519) && string(p.MLDSA65) == string(o.MLDSA65)
+}
+
+// Validate checks key lengths and that the ML-DSA key parses.
+func (p PublicKey) Validate() error {
+	if len(p.Ed25519) != ed25519.PublicKeySize {
+		return errors.New("identity: bad ed25519 public key length")
+	}
+	if _, err := mldsa.NewPublicKey(mldsa.MLDSA65(), p.MLDSA65); err != nil {
+		return fmt.Errorf("identity: bad mldsa65 public key: %w", err)
+	}
+	return nil
+}
+
+// Keypair is a hybrid private key. It is safe for concurrent use.
+type Keypair struct {
+	edSeed []byte
+	ed     ed25519.PrivateKey
+	ml     *mldsa.PrivateKey
+}
+
+// Generate creates a fresh keypair.
+func Generate() (*Keypair, error) {
+	seed := make([]byte, ed25519.SeedSize)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, err
+	}
+	ml, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, err
+	}
+	return &Keypair{edSeed: seed, ed: ed25519.NewKeyFromSeed(seed), ml: ml}, nil
+}
+
+// FromSeeds rebuilds a keypair deterministically (test vectors, storage).
+func FromSeeds(edSeed, mlSeed []byte) (*Keypair, error) {
+	if len(edSeed) != ed25519.SeedSize {
+		return nil, errors.New("identity: bad ed25519 seed length")
+	}
+	ml, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), mlSeed)
+	if err != nil {
+		return nil, fmt.Errorf("identity: bad mldsa65 seed: %w", err)
+	}
+	s := append([]byte(nil), edSeed...)
+	return &Keypair{edSeed: s, ed: ed25519.NewKeyFromSeed(s), ml: ml}, nil
+}
+
+// Public returns the public half.
+func (k *Keypair) Public() PublicKey {
+	return PublicKey{
+		Ed25519: append([]byte(nil), k.ed.Public().(ed25519.PublicKey)...),
+		MLDSA65: k.ml.PublicKey().Bytes(),
+	}
+}
+
+// Sign signs msg with both keys. ML-DSA is the deterministic variant so that
+// test vectors are reproducible; callers domain-separate msg themselves.
+func (k *Keypair) Sign(msg []byte) (Signature, error) {
+	ml, err := k.ml.SignDeterministic(msg, &mldsa.Options{})
+	if err != nil {
+		return Signature{}, err
+	}
+	return Signature{Ed25519: ed25519.Sign(k.ed, msg), MLDSA65: ml}, nil
+}
+
+// Verify requires both signatures to be valid for msg.
+func Verify(pub PublicKey, msg []byte, sig Signature) error {
+	if len(pub.Ed25519) != ed25519.PublicKeySize {
+		return errors.New("identity: bad ed25519 public key length")
+	}
+	mpk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pub.MLDSA65)
+	if err != nil {
+		return fmt.Errorf("identity: bad mldsa65 public key: %w", err)
+	}
+	if !ed25519.Verify(pub.Ed25519, msg, sig.Ed25519) {
+		return errors.New("identity: ed25519 signature invalid")
+	}
+	if err := mldsa.Verify(mpk, msg, sig.MLDSA65, &mldsa.Options{}); err != nil {
+		return errors.New("identity: mldsa65 signature invalid")
+	}
+	return nil
+}
+
+type stored struct {
+	Ed25519 []byte `cbor:"ed25519_seed" json:"ed25519_seed"`
+	MLDSA65 []byte `cbor:"mldsa65_seed" json:"mldsa65_seed"`
+}
+
+// Marshal encodes the private seeds as CBOR (used for files and for the
+// issuer secrets in the backend environment).
+func (k *Keypair) Marshal() ([]byte, error) {
+	return cbor.Marshal(stored{Ed25519: k.edSeed, MLDSA65: k.ml.Bytes()})
+}
+
+// Unmarshal is the inverse of Marshal.
+func Unmarshal(b []byte) (*Keypair, error) {
+	var s stored
+	if err := cbor.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("identity: decode key: %w", err)
+	}
+	return FromSeeds(s.Ed25519, s.MLDSA65)
+}
+
+// syncFile flushes a file to stable storage; a variable so tests can observe it.
+var syncFile = (*os.File).Sync
+
+// Save writes the key to dir/name with mode 0600. The directory is created
+// 0700 and, if it already existed with wider permissions, tightened to 0700:
+// the key's confidentiality should not hinge on the file mode alone. The
+// write is atomic and durable: the new file is fsynced before the rename and
+// the directory after it, so a crash or power loss leaves either the old key
+// or the new one, never an empty file under the key's name (which would cost
+// a device its identity).
+func (k *Keypair) Save(dir, name string) error {
+	b, err := k.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if st.Mode().Perm() != 0o700 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return fmt.Errorf("identity: key directory %s has mode %v and cannot be restricted: %w", dir, st.Mode().Perm(), err)
+			}
+		}
+	}
+	tmp, err := os.CreateTemp(dir, name+".tmp*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := syncFile(tmp); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// Load reads a key written by Save. It refuses files readable by group or
+// other, because a leaked identity key lets anyone impersonate the device,
+// and refuses a symlink in place of the file. The checks run on the opened
+// descriptor, so the file that was checked is the file that is read.
+func Load(dir, name string) (*Keypair, error) {
+	p := filepath.Join(dir, name)
+	f, err := openNoFollow(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("identity: %s is not a regular file", p)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("identity: %s has mode %v, want 0600", p, st.Mode().Perm())
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20)) // a key file is a few KiB
+	if err != nil {
+		return nil, err
+	}
+	return Unmarshal(b)
+}
+
+// LoadOrCreate loads the key or generates and saves a new one.
+func LoadOrCreate(dir, name string) (*Keypair, error) {
+	k, err := Load(dir, name)
+	if err == nil {
+		return k, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if k, err = Generate(); err != nil {
+		return nil, err
+	}
+	return k, k.Save(dir, name)
+}
+
+// SignEd25519 signs msg with the classical half only. It exists for
+// endpoints that cannot take the hybrid signature; hybrid verifiers must
+// keep using Sign.
+func (k *Keypair) SignEd25519(msg []byte) []byte { return ed25519.Sign(k.ed, msg) }
+
+// VerifyEd25519 checks a signature made by SignEd25519. It tolerates
+// malformed key or signature lengths by returning false.
+func VerifyEd25519(pub []byte, msg, sig []byte) bool {
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(pub, msg, sig)
+}

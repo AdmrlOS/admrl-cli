@@ -1,0 +1,13 @@
+name: pre-admiral
+x-admrl:
+  version: 1
+services:
+  pre-admiral:
+    image: admrl.local/pre-admiral:current
+    network_mode: host
+    cap_add:
+    - SYS_ADMIN
+    restart: always
+    stop_grace_period: 90s
+    x-admrl:
+      processDefaults: root

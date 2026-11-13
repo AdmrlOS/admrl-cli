@@ -1,0 +1,35 @@
+dumpe2fs 1.47.0 (5-Feb-2023)
+Filesystem volume name:   cloudimg-rootfs
+Last mounted on:          /
+Filesystem UUID:          9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+Filesystem magic number:  0xEF53
+Filesystem revision #:    1 (dynamic)
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype needs_recovery extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
+Filesystem flags:         signed_directory_hash 
+Default mount options:    user_xattr acl
+Filesystem state:         clean
+Errors behavior:          Continue
+Filesystem OS type:       Linux
+Inode count:              3727360
+Block count:              14928896
+Reserved block count:     746444
+Free blocks:              11563392
+Free inodes:              3582163
+First block:              0
+Block size:               4096
+Fragment size:            4096
+Group descriptor size:    64
+Reserved GDT blocks:      1024
+Blocks per group:         32768
+Inode size:	          256
+Required extra isize:     32
+Desired extra isize:      32
+Journal inode:            8
+Default directory hash:   half_md4
+Journal backup:           inode blocks
+Checksum type:            crc32c
+Checksum:                 0x1a2b3c4d
+Journal features:         journal_incompat_revoke journal_64bit journal_checksum_v3
+Total journal size:       256M
+Journal sequence:         0x00001234
+Journal start:            1

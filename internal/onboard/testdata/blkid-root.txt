@@ -1,0 +1,6 @@
+DEVNAME=/dev/nvme0n1p3
+LABEL=cloudimg\ rootfs
+UUID=9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d
+BLOCK_SIZE=4096
+TYPE=ext4
+PARTUUID=2d8b9c5a-4e3f-4a7b-acbd-3e4f5a6b7c8d

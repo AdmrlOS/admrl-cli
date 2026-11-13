@@ -1,0 +1,46 @@
+[
+  {
+    "name": "empty",
+    "entries": null,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "name": "one_file",
+    "entries": [
+      {
+        "path": "a.txt",
+        "kind": "f",
+        "size": 3,
+        "sha256": "ab"
+      }
+    ],
+    "sha256": "778829b0cae5f3e8f3375cb272079eeff38b92602d40b4d84734fbf57b29e10a"
+  },
+  {
+    "name": "unsorted_all_kinds",
+    "entries": [
+      {
+        "path": "link",
+        "kind": "l",
+        "target": "bin/run.sh"
+      },
+      {
+        "path": "bin/run.sh",
+        "kind": "f",
+        "exec": true,
+        "size": 12,
+        "sha256": "aa"
+      },
+      {
+        "path": "bin",
+        "kind": "d"
+      },
+      {
+        "path": "Zed",
+        "kind": "f",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "sha256": "ca5827a4e66108f531b4aa1c99868a281af9b83db3d59b298c7fc41bbfca8a31"
+  }
+]

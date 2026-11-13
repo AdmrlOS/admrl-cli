@@ -1,0 +1,10 @@
+AdmrlOS quic-go candidate
+
+Exact source: github.com/AdmrlOS/quic-go v0.64.0-admrl.3
+Origin: e51d9b753eb68812e6831d9dfa2a019d20ead16c
+
+This fork retains upstream MIT licensing and all existing copyright notices.
+The Apache-2.0 SDK licence does not relicense this dependency.
+Admiral modifications are maintained by Admiral Operations Pty Ltd.
+Admiral co-founders include Daniel Ward and Alexander Turner; this is
+attribution, not a claim that either authored this candidate commit.

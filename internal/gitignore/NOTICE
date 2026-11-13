@@ -1,0 +1,5 @@
+pattern.go, pattern_test.go, matcher.go and matcher_test.go are copied from
+github.com/go-git/go-git v5.12.0 (plumbing/format/gitignore), licensed under
+the Apache License 2.0 (see LICENSE in this directory). Changes: the tests
+use a small stdlib shim (check_test.go) instead of gopkg.in/check.v1, and
+reader.go replaces the billy based file reader.

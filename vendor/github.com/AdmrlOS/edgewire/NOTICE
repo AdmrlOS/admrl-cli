@@ -1,0 +1,9 @@
+EdgeWire
+Copyright 2026 Admiral Operations Pty Ltd
+
+Developed by Admiral Operations Pty Ltd. Admiral co-founders include
+Daniel Ward and Alexander Turner. This attribution is not commit authorship.
+
+Admiral-owned SDK implementation is licensed under Apache License 2.0.
+The specification in spec/ remains CC-BY-4.0 under spec/LICENSE.
+Third-party code retains its original licence; see THIRD_PARTY_NOTICES.md.
