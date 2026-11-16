@@ -1,0 +1,90 @@
+# admrl-cli - agent guide
+
+The customer command-line tool `admrl` for the Admiral control plane, module `github.com/qdynamicsco/admrl-cli`. It manages devices, fleets, configurations and rollouts, reaches a device's workload (shell, exec, cp, dev sessions, EdgeWire forwarding), imports and exports compose files, replaces a Linux machine's OS with Admiral (`admrl onboard`) and writes a customer image over a device (`admrl device exit`). The command tree is the importable package `pkg/cli`; `cmd/admrl/main.go` only calls `cli.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, cli.Config{})`.
+
+## Where this sits
+
+| Neighbour | Direction | Contract | Boundary in this repo |
+|---|---|---|---|
+| Admiral control plane, CLI routes | CLI calls out (HTTPS JSON) | `/v1/cli/auth/{device,token,logout}` (OAuth 2.0 device authorization, RFC 8628), `/v1/cli/whoami`, session credentials `/v1/cli/workload/exec/session`, `/v1/cli/dev/session`, `/v1/cli/files/session` and their renew/end routes. Header `X-Organization-ID`. Default API `https://api.admrl.co` | `pkg/api/client.go`, `pkg/api/raw.go`, `pkg/login` |
+| Admiral control plane, resources | CLI calls out | `/v1/{devices,fleets,configurations,rollouts,organisations}` and `/v1/<plural>/<id>/document` (GET, PUT, POST `:render`); 409 maps to exit 3 | `pkg/cli/docs.go`, `compose.go`, `rollout.go`, `rollback.go`, `dump.go`, `service.go`, `device_exit.go`, `duplicate.go`, `complete.go`; documents kept as generic maps in `internal/documents` |
+| Admiral control plane, onboarding | CLI calls out, no `admrl login` | `/v1/onboard/start`, `/v1/onboard/sessions/...` with a one-time onboard token | `internal/onboard/session.go`, `pkg/cli/onboard*.go` |
+| EdgeWire SDK (`github.com/AdmrlOS/edgewire`) | CLI imports | root `edgewire.Open`, `edgewire.NewClient(ClientOptions{TrustJSON, HTTPClient})`, `edgewire.Forward("udp://...")` for `edgewire forward` and `edgewire stdio`; `/v1/edgewire/token` for `edgewire token` | `pkg/cli/edgewire.go`, `edgewire_udp.go`, `sdk_error.go`, `sdk_identity.go`, `pkg/api/client.go` |
+| Device agent (`github.com/AdmrlOS/admiral-init`) | CLI dials the device over EdgeWire | workload exec frames (`type u8 | length u32 BE | payload`), devsync wire protocol, onboard kit JSON | `internal/execproto`, `internal/execclient`, `internal/devsync`, `pkg/sshproxy`, `internal/onboard/{kit,compose,inplace}.go` |
+| `github.com/AdmrlOS/admrl-core` | copied, not imported | `api/devsync` copied byte-identical except the package clause; onboard kit and progress JSON reimplemented with identical tags | `internal/devsync/wire` (`README.md`, `drift_test.go`), `internal/onboard/kit.go`, `internal/documents/progress.go` |
+| EdgeWire trust | embedded, overridable | trust file `[{kid, scope, role?, ed25519, mldsa65, not_after?}]`; `ADMRL_EDGEWIRE_TRUST` replaces it entirely, empty or invalid fails closed | `pkg/ewtrust` (`trust.json`, sha256 pinned in `trust_test.go`) |
+| Login store | CLI writes, SDK reads | `credentials.json`, mode 0600, in `ADMRL_CONFIG_DIR` or `<user config dir>/admrl`; lock file for concurrent sign-in (Unix) | `pkg/credentials` |
+| Programs embedding the command tree | call in | `cli.Run(args, stdin, stdout, stderr, cli.Config)`; extension points `Config.Name`, `ConfigDir`, `APIURL`, `EdgeWireTrust`, `Extend(*Env, root)`, `ExecSession(cmd) *ExecSession`, `DumpQuery(cmd, q)`, `Interactive`, `OpenURL`; `api.Client.Do`; `sshproxy.Options.Application` (required) | `pkg/cli/cli.go`, `pkg/cli/exec.go`, `pkg/api`, `pkg/sshproxy`; guarded by `TestExtensionPoints` in `pkg/cli/config_test.go` |
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `cmd/admrl` | `main.go` only |
+| `README.md` | user documentation: how it works, every command, help, completion, colour, exit codes, environment, embedding |
+| `THIRD_PARTY.md` | code copied into the tree |
+| `pkg/cli` | cobra tree (`commands.go`, `commands_access.go`), `root.go` (`runCfg`, exit codes), `errors.go` (single error reporter), `help.go`, `complete.go`, feature files per command |
+| `pkg/api` | REST client; `pkg/login` device authorization; `pkg/credentials` store and locks |
+| `pkg/ewtrust`, `pkg/sshproxy`, `pkg/ui`, `pkg/version` | trust file, remote session transport, colour, build info (`-ldflags -X`) |
+| `internal/onboard` | onboard preflight, download, staging, handoff, capture; fakes in `onboardtest` |
+| `internal/devsync`, `internal/execclient`, `internal/execproto`, `internal/documents` | dev sync engine and daemon, exec client and codec, resource documents |
+| `internal/gitignore` | copied go-git matcher (Apache-2.0, see `THIRD_PARTY.md`) |
+| `docs/edgewire.md` | EdgeWire integration notes |
+| `vendor/` | checked-in modules; `bin/`, `dist/` are build output (gitignored) |
+
+Environment the CLI reads (from `README.md` and the code):
+
+| Variable | Effect |
+|---|---|
+| `ADMRL_API` | API base URL (`--api` wins); `onboard` also reads `ADMRL_API_URL` |
+| `ADMRL_CONFIG_DIR` | where the login is stored |
+| `ADMRL_ORG` | current organisation (`--org` wins; `admrl use-org` saves one) |
+| `ADMRL_DEBUG=1` | same as `-v`; adds the underlying Go error and stack traces |
+| `ADMRL_NO_AUTO_LOGIN=1` | disables the inline sign-in (as `--no-login`) |
+| `ADMRL_EDGEWIRE_TRUST` | development trust file; hidden from customer help |
+| `ADMRL_ONBOARD_TOKEN` | onboard token (as `--token`) |
+| `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | colour decision |
+
+## Build, test, verify
+
+```sh
+make build    # CGO_ENABLED=0, -trimpath, version ldflags -> bin/admrl
+make test     # go test -race ./...
+make vet      # go vet ./...
+make dist     # darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64 -> dist/
+```
+
+CI (`.github/workflows/ci.yaml`, `GOFLAGS=-mod=vendor`, `GOPROXY=off`): `gofmt -l cmd internal pkg` must be empty, `go vet ./...`, `go test -race -count=1 ./...`, `staticcheck ./...`, `gosec -quiet ./...`, `govulncheck ./...`, `make dist`. `go mod tidy -diff` is a local release gate, not CI. Vendored modules include modules that are not publicly fetchable; always build with `-mod=vendor`.
+
+Gated tests: `ADMRL_TEST_BINARY=<path>` runs `installed_binary_test.go` against a built binary; onboard loop tests need `ADMRL_ONBOARD_LOOP_TEST=1` and root; `ADMRL_CORE_DEVSYNC=<dir>` points the devsync drift test at an admrl-core checkout (it skips otherwise).
+
+## Rules for changes here
+
+- Customer surface only. New commands and flags must be useful to customers; programs that embed the tree add their own through `Config` extension points. Extension points stay generic: no caller-specific names. `pkg/cli/config_test.go` guards both.
+- `run(args, stdin, stdout, stderr) int` in `pkg/cli/cli.go` is the signature tests use. The root is built per call by `e.newRoot()`; no package-level cobra state.
+- Never print the program name literally: use `e.name()`, because `Config.Name` renames errors, help and completion.
+- Errors: one `<name>: <what>` line; usage errors add `Run '<path> --help' for usage.`; transport failures read `cannot reach <host>: <reason>`; the raw Go error only with `ADMRL_DEBUG=1`. Usage mistakes exit 2.
+- Exit codes: 0 ok (also bare `admrl`, a bare group and `?`), 1 error, 2 usage, 3 conflict, 130 interrupted, 141 broken pipe. `exec`, `shell`, `dev run` carry the passthrough annotation and return the remote code (128+N, 127 no shell, 125 session failure); `dev` adds 3 busy, 4 expired.
+- Every command has help and examples (`TestEveryCommandHasHelpAndExamples`); documented invocations must keep resolving (`TestEveryDocumentedInvocationResolves`). Per-device verbs go through `e.deviceVerb(...)` in `commands.go`.
+- Dynamic completion uses the stored login only, never prompts or prints, caches nothing and stops after 2 s (`completeTimeout`).
+- Colour per stream: off for `NO_COLOR`, `TERM=dumb` or non-terminals; `--color` and `CLICOLOR_FORCE` override. Never colour JSON, YAML or the data streams of exec, shell and `edgewire stdio`.
+- Sensitive `-f` output: `os.OpenFile(..., 0o600)` then `f.Chmod(0o600)` before writing (`dump.go`).
+- Commands that run without `admrl login` (`onboard`) carry `annNoStore` and build their own `api.New` client. Linux-only code lives in `*_linux.go`; the `!linux` stub (`onboard_other.go`) exits 2 before validating flags. Every syscall and sysfs/procfs path in onboard goes through `onboard.Host`.
+- `internal/devsync/wire` is a copy: change admrl-core and re-copy, never edit it here.
+- Changing anything exported from `pkg/` can break programs that embed the tree; keep exported signatures stable and say so in the change.
+- Customer-facing APIs stay small: one call that returns a connection, with the plumbing inside the library.
+
+## Conventions
+
+- Smallest change that fully solves the problem. Reuse what is already in the tree, then the standard library, then the platform.
+- Ask before adding a third-party dependency; give the alternatives and the maintenance health of each. Abandoned or end-of-life dependencies are replaced, not pinned.
+- Fix the root cause in the shared code, in the same change. No workarounds for platform faults.
+- Unrelated bad code nearby: report it. Do not fix it in passing.
+- Logic changes come with tests; keep package coverage above 50%.
+- No secrets or identifying data in code, tests, docs, commit messages or screenshots: tokens, keys, credentials, device serials, IP addresses, private hostnames.
+- No emojis anywhere.
+- Git: one squashed commit per feature on `staging`. No long-lived side branches.
+
+## Done means
+
+The whole request is finished, not a stub or a plan. Report three things: what changed, what was verified (the commands run and their result), and what is left.
