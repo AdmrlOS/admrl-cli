@@ -19,6 +19,10 @@ import (
 // identifier through Config.ALPN.
 const ALPNStandard = "edgewire"
 
+// ALPNLAN is the customer LAN application protocol (spec/lan.md section 6.2).
+// It is never offered or accepted on an ALPNStandard session and vice versa.
+const ALPNLAN = "edgewire-lan"
+
 // Go ignores the order of tls.Config.CurvePreferences and ranks X25519MLKEM768
 // above SecP384r1MLKEM1024, so listing both on both ends would always
 // negotiate X25519MLKEM768. The client therefore offers only

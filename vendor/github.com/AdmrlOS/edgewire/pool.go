@@ -51,6 +51,14 @@ type pooled struct {
 	idle     *time.Timer
 	stopped  bool
 	once     sync.Once
+	// LAN (lan.go): the credential this session uses, and the device's
+	// in-band certificate.
+	lan     *lanCand
+	lanCert atomic.Pointer[inbandCert]
+	// budget is the creating Open's first-response budget (spec/lan.md 6.1).
+	budget *firstResponse
+	// lanAvailable is the open response's lan_available (spec/lan.md 3.2.1).
+	lanAvailable bool
 }
 
 func (c *Client) Open(ctx context.Context, o Options) (*Conn, error) {
@@ -58,6 +66,23 @@ func (c *Client) Open(ctx context.Context, o Options) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// spec/lan.md section 6.1. Without a covering credential auto is the
+	// cloud Open unchanged.
+	switch {
+	case o.LAN == LANOnly:
+		return c.openLAN(ctx, o, c.lanCandidate(o), nil)
+	case lanEligible(o):
+		if lc := c.lanCandidate(o); lc != nil {
+			return c.openAuto(ctx, o, lc)
+		}
+	}
+	return c.openCloud(ctx, o, nil)
+}
+
+// openCloud is the control-plane Open (client-api.md 2.2). budget, when
+// set, bounds the first control-plane response (spec/lan.md 6.1 rule 2).
+func (c *Client) openCloud(ctx context.Context, o Options, budget *firstResponse) (*Conn, error) {
+	ctx = withBudget(ctx, budget)
 	var prepared *path.PreparedCandidates
 	if o.PathPolicy != RelayOnly {
 		// Bind preparation to the client lifetime: an individual caller may
@@ -77,7 +102,20 @@ func (c *Client) Open(ctx context.Context, o Options) (*Conn, error) {
 	if live == "fast" {
 		live = Fast
 	}
-	key := fmt.Sprintf("%s|%s|%s|%s|workload-forward|%s|%v", o.APIURL, principal, o.OrgID, o.DeviceID, live, o.CustomLiveness)
+	// The path class "cloud" keeps cloud and LAN sessions apart (client-api.md 6.1).
+	key := fmt.Sprintf("%s|%s|%s|%s|workload-forward|%s|%v|cloud", o.APIURL, principal, o.OrgID, o.DeviceID, live, o.CustomLiveness)
+	conn, err := c.attach(ctx, o, key, prepared, func(p *pooled) { p.budget = budget })
+	prepared = nil // attach owns it
+	if err == nil {
+		c.maybeRefreshLAN(o, conn.p.lanAvailable)
+	}
+	return conn, err
+}
+
+// attach joins or creates the pooled session for key and opens a
+// connection on it. init configures a new pooled session before its dial.
+func (c *Client) attach(ctx context.Context, o Options, key string, prepared *path.PreparedCandidates, init func(*pooled)) (*Conn, error) {
+	defer func() { prepared.Close() }()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -87,6 +125,9 @@ func (c *Client) Open(ctx context.Context, o Options) (*Conn, error) {
 	if p == nil {
 		p = &pooled{client: c, key: key, o: o, prepared: prepared, ready: make(chan struct{}), services: map[string]string{}}
 		prepared = nil // the pooled dial owns candidate cleanup from here
+		if init != nil {
+			init(p)
+		}
 		p.ctx, p.cancel = context.WithCancel(c.ctx)
 		c.pool[key] = p
 		go p.establish()
@@ -162,6 +203,9 @@ func (p *pooled) establish() {
 }
 func (p *pooled) dial() error {
 	defer p.prepared.Close()
+	if p.lan != nil {
+		return p.dialLAN()
+	}
 	ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
 	defer cancel()
 	chain, err := p.client.trustChain()
@@ -199,7 +243,7 @@ func (p *pooled) dial() error {
 		body["liveness"] = p.o.CustomLiveness
 	}
 	var off offer
-	if err = p.client.call(ctx, p.o, http.MethodPost, "", body, &off); err != nil {
+	if err = p.client.call(withBudget(ctx, p.budget), p.o, http.MethodPost, "", body, &off); err != nil {
 		return err
 	}
 	// Keep the SID for best-effort End even when a hostile response fails verification.
@@ -215,6 +259,7 @@ func (p *pooled) dial() error {
 		return ErrAuthFailed
 	}
 	p.tracker = grant.NewTracker(g)
+	p.lanAvailable = off.LAN
 	for _, s := range off.Services {
 		p.services[s.Name] = s.Protocol
 	}
@@ -334,6 +379,14 @@ func (p *pooled) stop() {
 func (p *pooled) change(ctx context.Context, service string) error {
 	p.update.Lock()
 	defer p.update.Unlock()
+	if p.lan != nil {
+		// LAN: no renewal or upgrade; the credential fixes the targets
+		// (spec/lan.md 6.2).
+		if service != "" && !p.lan.cred.HasTarget(service) {
+			return ErrServiceNotFound
+		}
+		return nil
+	}
 	if service != "" && p.services[service] != "" {
 		return nil
 	}
@@ -377,6 +430,16 @@ func (p *pooled) change(ctx context.Context, service string) error {
 	return nil
 }
 func (p *pooled) loop() {
+	if p.lan != nil {
+		// LAN sessions end at credential exp (the session closes itself)
+		// and are never migrated to the cloud (spec/lan.md 6.1).
+		select {
+		case <-p.ctx.Done():
+		case <-p.s.Done():
+		}
+		p.stop()
+		return
+	}
 	for {
 		g := p.tracker.Current()
 		when := time.Unix(g.NBF, 0).Add(time.Duration(g.EXP-g.NBF) * time.Second * 2 / 3)

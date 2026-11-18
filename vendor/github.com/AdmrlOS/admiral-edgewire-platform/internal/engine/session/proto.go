@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/lanauth"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sessionpolicy"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/wirecodec"
 )
@@ -23,6 +24,9 @@ const (
 	MsgStats      = "stats"
 	MsgNotice     = "notice"
 	MsgFlowStats  = "flow_stats"
+	// MsgLANAuth is the first control message of a LAN session
+	// (ALPN edgewire-lan, spec/lan.md section 4.4); never sent on edgewire.
+	MsgLANAuth = "lan_auth"
 )
 
 // Notice kinds.
@@ -125,6 +129,7 @@ type Msg struct {
 	FlowStats  *FlowStats                `cbor:"flow_stats,omitempty"`
 	Stats      *PeerStats                `cbor:"stats,omitempty"`
 	Notice     *Notice                   `cbor:"notice,omitempty"`
+	LANAuth    *lanauth.LANAuth          `cbor:"lan_auth,omitempty"`
 }
 
 // StreamOpen is the first message on every data stream.

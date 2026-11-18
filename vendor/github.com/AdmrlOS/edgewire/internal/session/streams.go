@@ -262,6 +262,12 @@ func (c *Conn) admitStream(qs *quic.Stream) {
 		reject(TargetDenied)
 		return
 	}
+	// LAN: the QUIC stream limit is set before the credential is known, so
+	// the credential's limits.streams is enforced here (spec/lan.md 6.2).
+	if c.cfg.AuthMode == AuthLAN && c.open.Load() >= c.params.MaxIncomingStreams {
+		reject(LimitExceeded)
+		return
+	}
 	// spec/wire.md section 7.1: byte streams (mode 0) carry tcp services,
 	// message streams (mode 1) udp services; any other mode is refused.
 	switch {

@@ -27,16 +27,23 @@ func (a apiClient) call(ctx context.Context, method, url, token, org string, bod
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Organization-ID", org)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := a.http.Do(req)
+	rctx, got, cancel := budgeted(ctx)
+	defer cancel()
+	res, err := a.http.Do(req.WithContext(rctx))
+	got()
 	if err != nil {
-		return &Error{Kind: "unavailable", Op: "control-plane"}
+		return &Error{Kind: "unavailable", Op: "control-plane", unreach: cloudUnreachable}
 	}
 	defer res.Body.Close()
 	var env struct {
 		Code int             `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
-	err = json.NewDecoder(io.LimitReader(res.Body, 256<<10)).Decode(&env)
+	raw, rerr := io.ReadAll(io.LimitReader(res.Body, 256<<10))
+	err = json.NewDecoder(bytes.NewReader(raw)).Decode(&env)
+	if rerr != nil && err == nil {
+		err = rerr
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		var data struct {
 			ErrorCode        string `json:"error_code"`
@@ -72,7 +79,17 @@ func (a apiClient) call(ctx context.Context, method, url, token, org string, bod
 		case "device_busy":
 			kind = "busy"
 		}
-		return &Error{Kind: kind, Code: res.StatusCode, Op: "control-plane", RelayNotEntitled: data.RelayNotEntitled}
+		e := &Error{Kind: kind, Code: res.StatusCode, Op: "control-plane", RelayNotEntitled: data.RelayNotEntitled}
+		// spec/lan.md 6.1 rule 3: an edge/proxy 502/503/504 page means the
+		// cloud is unreachable; device_unreachable means it cannot reach the
+		// device. Every other failure is a cloud verdict.
+		switch {
+		case res.StatusCode >= 502 && res.StatusCode <= 504 && !envelope(raw):
+			e.unreach = cloudUnreachable
+		case data.ErrorCode == "device_unreachable" && (res.StatusCode == 504 || res.StatusCode == 409):
+			e.unreach = deviceUnreachable
+		}
+		return e
 	}
 	if err != nil {
 		return &Error{Kind: "internal", Op: "decode response"}
@@ -100,6 +117,9 @@ type offer struct {
 	URLs     []string                 `json:"nats_urls"`
 	JWT      string                   `json:"nats_jwt"`
 	Inbox    string                   `json:"inbox_prefix"`
+	// LAN reports that this (device, service) is reachable over LAN for the
+	// caller (spec/lan.md 3.2.1): the SDK then keeps a LAN credential for it.
+	LAN bool `json:"lan_available"`
 }
 type successor struct {
 	Signed   grant.SignedGrant        `json:"signed_grant"`

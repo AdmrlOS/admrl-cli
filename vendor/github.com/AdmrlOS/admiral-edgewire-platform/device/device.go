@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AdmrlOS/admiral-edgewire-platform/internal/observation"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/forward"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/grant"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/server"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/path"
-	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/server"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/session"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/signal"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/observation"
 	"github.com/pion/transport/v5"
 )
 
@@ -33,6 +33,9 @@ type Service = signal.Service
 type ResolveRequest struct {
 	Application, SID string
 	Services         []string
+	// LAN marks a LAN session (spec/lan.md section 4.1 rule 7): resolve only
+	// LAN-enabled services of the leased workload.
+	LAN bool
 }
 type Resolver func(context.Context, ResolveRequest) (Binding, error)
 
@@ -73,6 +76,7 @@ type entry struct {
 	started time.Time
 	changed time.Time
 	changes uint64
+	lan     *lanSession // LAN sessions only (lan.go)
 }
 type Server struct {
 	c        Config
@@ -85,6 +89,7 @@ type Server struct {
 	closed   bool
 	wg       sync.WaitGroup
 	once     sync.Once
+	lan      *lanServer // guarded by mu (lan.go)
 }
 type SessionInfo struct {
 	SID         string
@@ -291,7 +296,7 @@ func (s *Server) Sessions() []SessionInfo {
 	defer s.mu.Unlock()
 	out := []SessionInfo{}
 	for id, e := range s.sessions {
-		if e.conn != nil {
+		if e.conn != nil && e.lan == nil {
 			out = append(out, SessionInfo{SID: id, Grant: *grant.CurrentGrant(e.conn.Authorization()), Diagnostics: diagnostics(e)})
 		}
 	}
@@ -299,6 +304,7 @@ func (s *Server) Sessions() []SessionInfo {
 }
 func (s *Server) Close() error {
 	s.once.Do(func() {
+		s.StopLAN()
 		s.mu.Lock()
 		s.closed = true
 		s.cancel()

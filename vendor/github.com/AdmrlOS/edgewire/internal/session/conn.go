@@ -41,6 +41,11 @@ type Config struct {
 	// ALPN is the application protocol to offer or require (ALPNStandard
 	// for customer sessions). Required: nothing is negotiated down.
 	ALPN string
+	// AuthMode selects the exchange after the handshake; the zero value is
+	// the grant Auth of spec/wire.md section 6.3, unchanged. AuthLAN needs
+	// LAN (client) and ALPNLAN; devices serve LAN through ListenLAN.
+	AuthMode AuthMode
+	LAN      *LANClient
 	// State, if set, is the machine the caller has already advanced to ICE
 	// (spec/wire.md section 4); otherwise the Conn runs its own.
 	State *Machine
@@ -242,6 +247,9 @@ func newConn(cfg Config, role identity.Role) (*Conn, error) {
 	if cfg.Key == nil || cfg.Policy == nil || cfg.Path == nil || cfg.ALPN == "" {
 		return nil, errors.New("session: key, grant, path and alpn are required")
 	}
+	if (cfg.AuthMode == AuthLAN) != (cfg.ALPN == ALPNLAN) || cfg.AuthMode > AuthLAN {
+		return nil, errors.New("session: auth mode and alpn do not match")
+	}
 	g, err := cfg.Policy.Initial()
 	if err != nil {
 		return nil, &Error{GrantInvalid, err.Error()}
@@ -305,7 +313,7 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 	}
 	_ = c.sm.Move(StateHandshake)
 	c.tr = &quic.Transport{Conn: path.QUICPacketConn(c.cfg.Path)}
-	q, err := c.tr.Dial(ctx, path.VirtualRemote(), tc, c.cfg.qconfig(c.params))
+	q, err := c.tr.Dial(ctx, path.RemoteOf(c.cfg.Path), tc, c.cfg.qconfig(c.params))
 	if err != nil {
 		c.abort()
 		return nil, fmt.Errorf("session: quic dial: %w", err)
@@ -318,7 +326,13 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 		c.fail(Internal, err)
 		return nil, err
 	}
-	if c.tlsState, err = c.authenticate(hctx, q, c.ctrl, rec, true); err != nil {
+	auth := c.authenticate
+	if c.cfg.AuthMode == AuthLAN {
+		auth = func(ctx context.Context, q *quic.Conn, ctrl *quic.Stream, rec *spkiRec, _ bool) (tls.ConnectionState, error) {
+			return c.lanClientAuth(ctx, q, ctrl, rec)
+		}
+	}
+	if c.tlsState, err = auth(hctx, q, c.ctrl, rec, true); err != nil {
 		c.failAuth(err)
 		return nil, err
 	}
@@ -337,6 +351,12 @@ const maxPreAuth = 8
 // with one bogus handshake before the real client got in. The listener closes
 // once a client has authenticated; the HandshakeTimeout bounds the whole wait.
 func Listen(ctx context.Context, cfg Config) (*Conn, error) {
+	if cfg.AuthMode != AuthGrant {
+		if cfg.Path != nil {
+			_ = cfg.Path.Close()
+		}
+		return nil, errors.New("session: LAN sessions are served by ListenLAN")
+	}
 	c, err := newConn(cfg, identity.RoleDevice)
 	if err != nil {
 		if cfg.Path != nil {
@@ -904,6 +924,7 @@ var renewReasons = map[ErrorCode]string{
 	GrantExpired:  "grant expired",
 	TargetDenied:  "target not available",
 	LimitExceeded: "upgrade limit reached",
+	Unsupported:   "renewal unsupported",
 }
 
 // codeForGrantErr maps a successor or verification error to a wire code.
@@ -915,6 +936,8 @@ func codeForGrantErr(err error) ErrorCode {
 		return LimitExceeded
 	case errors.Is(err, sessionpolicy.ErrExpired):
 		return GrantExpired
+	case errors.Is(err, sessionpolicy.ErrUnsupported):
+		return Unsupported
 	}
 	return GrantInvalid
 }
@@ -1078,7 +1101,7 @@ func (c *Conn) expiryLoop() {
 		exp := time.Unix(g.EXP, 0)
 		timers := []*time.Timer{time.NewTimer(time.Until(exp))}
 		var warn <-chan time.Time
-		if c.role == identity.RoleDevice {
+		if c.role == identity.RoleDevice && c.cfg.AuthMode != AuthLAN { // LAN: no expiring notices (spec/lan.md 6.2)
 			t := time.NewTimer(time.Until(nextWarn))
 			timers = append(timers, t)
 			warn = t.C

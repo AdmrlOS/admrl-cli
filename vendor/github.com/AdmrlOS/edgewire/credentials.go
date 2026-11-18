@@ -225,6 +225,35 @@ func checkAPI(s string) (string, bool) {
 	return s, true
 }
 
+// resolveLANScope resolves the API and organisation of a LANOnly Open. A
+// cloud credential is used if one resolves but is not required: LANOnly
+// makes no control-plane call, and an offline CLI login may have expired.
+func resolveLANScope(o Options) (Options, error) {
+	r, err := resolveAuth(o)
+	if err == nil {
+		return r, nil
+	}
+	if !errors.Is(err, ErrNotAuthenticated) {
+		return o, err
+	}
+	api, org := o.APIURL, o.OrgID
+	if api == "" {
+		api = os.Getenv("ADMRL_API")
+	}
+	if api == "" {
+		api = defaultAPI
+	}
+	if org == "" {
+		org = os.Getenv("ADMRL_ORG")
+	}
+	var ok bool
+	if o.APIURL, ok = checkAPI(api); !ok || !uuidRE.MatchString(org) {
+		return o, credError("invalid_argument", "LAN only: set Options.OrgID or ADMRL_ORG and the API of the stored credential")
+	}
+	o.OrgID = org
+	return o, nil
+}
+
 // resolveAuth fills o.cred, o.APIURL and o.OrgID. It performs no network I/O.
 func resolveAuth(o Options) (Options, error) {
 	if o.cred != nil {
@@ -322,9 +351,12 @@ func (c *Client) oauth(ctx context.Context, api string, k *saKey) (jwtInfo, erro
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	res, err := c.api.http.Do(req)
+	rctx, got, cancel := budgeted(ctx)
+	defer cancel()
+	res, err := c.api.http.Do(req.WithContext(rctx))
+	got()
 	if err != nil {
-		return jwtInfo{}, &Error{Kind: "unavailable", Op: op}
+		return jwtInfo{}, &Error{Kind: "unavailable", Op: op, unreach: cloudUnreachable}
 	}
 	defer res.Body.Close()
 	var r struct {
@@ -347,7 +379,11 @@ func (c *Client) oauth(ctx context.Context, api string, k *saKey) (jwtInfo, erro
 		case 503:
 			kind = "unavailable"
 		}
-		return jwtInfo{}, &Error{Kind: kind, Code: res.StatusCode, Op: op}
+		e := &Error{Kind: kind, Code: res.StatusCode, Op: op}
+		if derr != nil && res.StatusCode >= 502 && res.StatusCode <= 504 {
+			e.unreach = cloudUnreachable // an edge or proxy page, not the OAuth server
+		}
+		return jwtInfo{}, e
 	}
 	exp := time.Unix(r.ExpiresAt, 0)
 	if r.ExpiresAt == 0 {

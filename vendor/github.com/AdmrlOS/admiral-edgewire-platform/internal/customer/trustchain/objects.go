@@ -314,3 +314,19 @@ func sortRevoked(r []Revoked) {
 		}
 	}
 }
+
+// StrictDecode is the strict body decoder of spec/trust.md section 2 for
+// other signed objects that share the envelope (spec/lan.md section 1):
+// exactly keys, no duplicates, no unknown keys, deterministic encoding.
+func StrictDecode(b []byte, v any, keys ...string) error { return strictDecode(b, v, keys...) }
+
+// VerifyDomain checks both signatures of o over domain || body with pub.
+func (o SignedObject) VerifyDomain(domain string, pub identity.PublicKey) error {
+	return o.verify(domain, pub)
+}
+
+// SignObject signs body under domain with k (kid = KID(k)). It validates
+// nothing; callers validate the body first.
+func SignObject(k *identity.Keypair, domain string, body []byte) (SignedObject, error) {
+	return sign(k, domain, body)
+}

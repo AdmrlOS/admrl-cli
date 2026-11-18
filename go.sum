@@ -1,7 +1,7 @@
-github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261113020008-2475095e9865 h1:nm/tlnmE0jFqg7l1U9t9ls6Is36FLlaLHDrYB3xNykw=
-github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261113020008-2475095e9865/go.mod h1:BpYAgre2apaq3m9+Iu6OcXV9NcZYGr/d8CS32N7w9YA=
-github.com/AdmrlOS/edgewire-dev v0.0.0-20261113021648-6451991e0ebf h1:ARuQj+CdI7op5ZxY5JYrK6Cd+I3L5ygYHLBRMgou6Qs=
-github.com/AdmrlOS/edgewire-dev v0.0.0-20261113021648-6451991e0ebf/go.mod h1:TS9PXDWJnMXWWqdGAKRJEmHjGZDbVqgo9B1uuFMmbM0=
+github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366 h1:fQT5Vxv4Aa9E1vyfUdgqYRpSaUQJb1VdgIelIOayb6g=
+github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366/go.mod h1:3aA5Wzuadhl/EmNC2UfI+/j1sFHx2XvI4rB3WPxUf/Y=
+github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa h1:bFDwHuSTmmD3lDcams+KBkLurAChCck3b0fUwARDBDM=
+github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa/go.mod h1:C4857utNYicyva99k3uXgZa8tf32/VLby63kwhC2IDc=
 github.com/AdmrlOS/quic-go v0.65.0-admrl.1 h1:u9oPfRLCh2NogVOy7IBXfcvkl/P53c6MJg8ni8suVj0=
 github.com/AdmrlOS/quic-go v0.65.0-admrl.1/go.mod h1:04UhXhVxDstnwgj3OYSAEArIvNPbUc1YQBJpvWA4A8k=
 github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op h1:1BOWQJweNyvZMlpAHXGLiZQn9S+QXGcz3xh94lC0w6E=

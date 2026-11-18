@@ -33,7 +33,10 @@ type Diagnostics struct {
 func diagnostics(e *entry) Diagnostics {
 	st := e.conn.Stats()
 	p := st.Path
-	d := Diagnostics{Path: PathInfo{p.Kind.String(), p.LocalType, p.RemoteType, p.Local, p.Remote}, RTT: st.RTT, Started: e.started, LastPathChange: e.changed, PathChanges: e.changes, OpenStreams: st.OpenStreams, TotalStreams: st.TotalStreams, Flows: st.Flows, FECFlows: st.FECFlows, AppTx: st.AppTx, AppRx: st.AppRx, WireTx: map[string]uint64{}, WireRx: map[string]uint64{}, FECRecovered: st.FECRecovered, FECLost: st.FECLost, FECParitySent: st.FECParitySent, DatagramsDropped: st.DatagramsDropped, Liveness: grant.CurrentGrant(e.conn.Authorization()).Liveness}
+	d := Diagnostics{Path: PathInfo{p.Kind.String(), p.LocalType, p.RemoteType, p.Local, p.Remote}, RTT: st.RTT, Started: e.started, LastPathChange: e.changed, PathChanges: e.changes, OpenStreams: st.OpenStreams, TotalStreams: st.TotalStreams, Flows: st.Flows, FECFlows: st.FECFlows, AppTx: st.AppTx, AppRx: st.AppRx, WireTx: map[string]uint64{}, WireRx: map[string]uint64{}, FECRecovered: st.FECRecovered, FECLost: st.FECLost, FECParitySent: st.FECParitySent, DatagramsDropped: st.DatagramsDropped}
+	if sp, ok := e.conn.Authorization().(*grant.SessionPolicy); ok { // LAN sessions carry no grant
+		d.Liveness = grant.CurrentGrant(sp).Liveness
+	}
 	for k, v := range st.WireTx {
 		d.WireTx[k.String()] = v
 	}

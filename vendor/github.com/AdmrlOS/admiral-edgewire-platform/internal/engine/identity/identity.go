@@ -172,6 +172,12 @@ func (k *Keypair) Save(dir, name string) error {
 	if err != nil {
 		return err
 	}
+	return WriteFileAtomic(dir, name, b)
+}
+
+// WriteFileAtomic writes b to dir/name with mode 0600 in a 0700 directory,
+// atomically and durably (temp file fsynced, renamed, directory fsynced).
+func WriteFileAtomic(dir, name string, b []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -239,6 +245,10 @@ func Load(dir, name string) (*Keypair, error) {
 	}
 	return Unmarshal(b)
 }
+
+// OpenNoFollow opens p for reading and refuses a symlink at the final path
+// element (where the platform supports it).
+func OpenNoFollow(p string) (*os.File, error) { return openNoFollow(p) }
 
 // LoadOrCreate loads the key or generates and saves a new one.
 func LoadOrCreate(dir, name string) (*Keypair, error) {

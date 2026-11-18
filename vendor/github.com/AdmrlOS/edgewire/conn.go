@@ -2,6 +2,7 @@ package edgewire
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -42,9 +43,40 @@ func (p *pooled) open(ctx context.Context, o Options) (*Conn, error) {
 	p.update.Lock()
 	protocol := p.services[o.Service]
 	p.update.Unlock()
+	if protocol == "" && p.lan != nil {
+		// LAN carries no service list: a Reliable open tries a byte stream
+		// and, refused as UDP, a message stream; others are UDP flows.
+		if o.Reliability.class != 0 {
+			protocol = "udp"
+		} else {
+			c, err := p.openAs(ctx, o, "tcp")
+			var se *session.Error
+			if !errors.As(err, &se) || se.Code != session.RelUnsupported {
+				p.learn(o.Service, "tcp", err)
+				return c, err
+			}
+			protocol = "udp"
+		}
+		c, err := p.openAs(ctx, o, protocol)
+		p.learn(o.Service, protocol, err)
+		return c, err
+	}
 	if protocol != "tcp" && protocol != "udp" {
 		return nil, ErrServiceNotFound
 	}
+	return p.openAs(ctx, o, protocol)
+}
+
+// learn records a LAN service's protocol once a connection opened with it.
+func (p *pooled) learn(service, protocol string, err error) {
+	if err == nil {
+		p.update.Lock()
+		p.services[service] = protocol
+		p.update.Unlock()
+	}
+}
+
+func (p *pooled) openAs(ctx context.Context, o Options, protocol string) (*Conn, error) {
 	if protocol == "tcp" && o.Reliability.class != 0 {
 		return nil, ErrReliabilityUnsupported
 	}

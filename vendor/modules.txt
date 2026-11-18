@@ -1,15 +1,19 @@
-# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261113020008-2475095e9865
+# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366
 ## explicit; go 1.27.2
 github.com/AdmrlOS/admiral-edgewire-platform/device
 github.com/AdmrlOS/admiral-edgewire-platform/grant
 github.com/AdmrlOS/admiral-edgewire-platform/identity
+github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/discovery
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/forward
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/grant
+github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/lancred
+github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/lanpolicy
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/server
 github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/trustchain
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/accounting
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/cc
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity
+github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/lanauth
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/path
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/session
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sessionpolicy
@@ -30,14 +34,18 @@ github.com/AdmrlOS/admiral-edgewire-platform/meter
 github.com/AdmrlOS/admiral-edgewire-platform/rescue
 github.com/AdmrlOS/admiral-edgewire-platform/signal
 github.com/AdmrlOS/admiral-edgewire-platform/trust
-# github.com/AdmrlOS/edgewire v0.0.0-20261113021648-6451991e0ebf => github.com/AdmrlOS/edgewire-dev v0.0.0-20261113021648-6451991e0ebf
+# github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa => github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa
 ## explicit; go 1.27.2
 github.com/AdmrlOS/edgewire
 github.com/AdmrlOS/edgewire/internal/accounting
 github.com/AdmrlOS/edgewire/internal/cc
 github.com/AdmrlOS/edgewire/internal/client
+github.com/AdmrlOS/edgewire/internal/discovery
 github.com/AdmrlOS/edgewire/internal/grant
 github.com/AdmrlOS/edgewire/internal/identity
+github.com/AdmrlOS/edgewire/internal/lanauth
+github.com/AdmrlOS/edgewire/internal/lancred
+github.com/AdmrlOS/edgewire/internal/lanpolicy
 github.com/AdmrlOS/edgewire/internal/path
 github.com/AdmrlOS/edgewire/internal/session
 github.com/AdmrlOS/edgewire/internal/sessionpolicy

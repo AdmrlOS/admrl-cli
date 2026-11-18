@@ -79,6 +79,31 @@ Reliable conns return the specific typed terminal failure (`Error.Code` and
 `Reason` retain the session close), falling back to `ErrSessionLost` for normal
 or unspecified session loss. `Client.Close` ends the pool.
 
+**LAN (`spec/lan.md`):** `Options.LAN` is `LANAuto` (zero value, `"auto"`),
+`LANNever` or `LANOnly`. `auto` is inert unless the LAN store holds an unexpired
+LAN credential (for the holder key in the store) and a device certificate covering
+the device and service: then, and only when the control plane is unreachable (no
+response within 5 s, a transport error, a non-envelope 502/503/504, or
+`device_unreachable`), `Open` dials the device directly over UDP (ALPN
+`edgewire-lan`) and a 30 s per-API cloud-down marker sends the next Opens straight
+to LAN. Every other control-plane failure (401, 403, 404, enveloped 5xx) is returned
+unchanged, never retried on LAN. `LANOnly` makes no control-plane call and needs no
+cloud credential (org from `OrgID`/`ADMRL_ORG`). The device is found by a keyed mDNS
+name derived from its certificate; `Options.LANAddr` (`host[:port]`) is tried next,
+then the last address that worked. LAN sessions are pooled apart from cloud ones and
+are never migrated; they end at credential expiry (no renewal). A LAN failure after a
+cloud failure keeps the cloud error kind with the LAN reason appended.
+`ClientOptions.LANDir` selects the store (else `ADMRL_LAN_DIR`, else
+`$ADMRL_CONFIG_DIR/lan`, else `<user config dir>/admrl/lan`): `holder.key` (0600,
+refused if group/world readable or a symlink) and per-credential JSON files written
+atomically. Credentials are automatic: when a cloud Open's response says
+`lan_available` (the organisation has LAN, the device has a certificate and the
+service is LAN-enabled), the client keeps a credential for that (organisation,
+device, service) with the same login or service-account key, at most hourly, in the
+background and never affecting the Open. Credentials are per organisation and only
+work there. Workloads need a writable, persistent `ADMRL_LAN_DIR` volume so the
+credential survives restarts.
+
 `Error.Kind` is a stable identifier from `spec/client-api.md`; `errors.Is` works
 with exported sentinels and `IsRetryable` classifies errors. Errors/logs do not include server-provided credential-bearing detail.
 

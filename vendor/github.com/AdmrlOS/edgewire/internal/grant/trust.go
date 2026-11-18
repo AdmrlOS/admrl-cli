@@ -342,3 +342,16 @@ func LoadTrustFile(path string) (*TrustStore, error) {
 	}
 	return ParseTrustJSON(b)
 }
+
+// Lookup returns a copy of the entry for kid. It is read-only: verifiers of
+// other signed objects (spec/lan.md) use it to resolve an issuer key and
+// apply their own rules; VerifySignature is unaffected.
+func (t *TrustStore) Lookup(kid string) (TrustedKey, bool) {
+	t.mu.RLock()
+	k, ok := t.keys[kid]
+	t.mu.RUnlock()
+	if ok {
+		k.Pub = identity.PublicKey{Ed25519: append([]byte(nil), k.Pub.Ed25519...), MLDSA65: append([]byte(nil), k.Pub.MLDSA65...)}
+	}
+	return k, ok
+}

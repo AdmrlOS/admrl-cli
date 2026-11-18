@@ -72,9 +72,53 @@ func (n NATS) Listen(dev string, open func(context.Context, []byte) signal.OpenR
 		return nil, err
 	}
 	stop := func() { _ = a.Unsubscribe(); _ = b.Unsubscribe() }
-	if err = n.Conn.Flush(); err != nil {
+	if err = flushIfConnected(n.Conn); err != nil {
 		stop()
 		return nil, err
 	}
 	return stop, nil
+}
+
+// MaxLANRevokeSize bounds cmd.<dev>.ew.lan.revoke payloads (CBOR
+// {"id": tstr} or {"min_nbf": int}, spec/lan.md section 3.4).
+const MaxLANRevokeSize = 256
+
+// listenLANRevoke subscribes cmd.<dev>.ew.lan.revoke. Like ew.close it is
+// unsigned and only restricts; it is authorised by the agent's NATS account
+// permissions on the device's command subjects.
+func (n NATS) listenLANRevoke(dev string, revoke func(LANRevocation)) (func(), error) {
+	sub, err := n.Conn.Subscribe("cmd."+dev+".ew.lan.revoke", func(m *nats.Msg) {
+		if r, ok := DecodeLANRevocation(m.Data); ok {
+			revoke(r)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err = flushIfConnected(n.Conn); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, err
+	}
+	return func() { _ = sub.Unsubscribe() }, nil
+}
+
+// DecodeLANRevocation strictly decodes an ew.lan.revoke payload; custom
+// transports use it before calling Server.RevokeLAN.
+func DecodeLANRevocation(b []byte) (LANRevocation, bool) {
+	var r LANRevocation
+	if len(b) == 0 || len(b) > MaxLANRevokeSize || grant.UnmarshalStrict(b, &r) != nil || (r.ID == "" && r.MinNBF <= 0) || len(r.ID) > 64 || r.MinNBF < 0 {
+		return LANRevocation{}, false
+	}
+	return r, true
+}
+
+// flushIfConnected confirms subscriptions with the server when connected.
+// Offline (a device booted without its hub, RetryOnFailedConnect), nats.go
+// keeps the subscriptions and sends them on (re)connect, so EdgeWire and LAN
+// start without the hub instead of failing on a flush timeout.
+func flushIfConnected(nc *nats.Conn) error {
+	if !nc.IsConnected() {
+		return nil
+	}
+	return nc.Flush()
 }

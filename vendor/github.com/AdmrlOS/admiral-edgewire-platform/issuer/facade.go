@@ -156,6 +156,10 @@ func (i *Issuer) sign(now time.Time, exp, floor int64) (Signer, time.Duration, e
 type OpenParams struct {
 	MintParams
 	NATSPub string
+	// LANAvailable is the backend's spec/lan.md 3.2.1 verdict (org LAN
+	// entitlement, current device certificate, LAN-enabled service, CLI token
+	// or SA JWT caller). Advisory only; echoed as Opened.LANAvailable.
+	LANAvailable bool
 }
 type Opened struct {
 	SessionResponse
@@ -165,6 +169,8 @@ type Opened struct {
 	SID        string                   `json:"session_id"`
 	Services   []signal.Service         `json:"services"`
 	ExpiresAt  int64                    `json:"expires_at"`
+	// LANAvailable is the open response's lan_available (control-plane.md 4.1).
+	LANAvailable bool `json:"lan_available,omitempty"`
 }
 
 func (i *Issuer) Open(ctx context.Context, p OpenParams) (*Opened, error) {
@@ -198,7 +204,7 @@ func (i *Issuer) Open(ctx context.Context, p OpenParams) (*Opened, error) {
 		_ = i.Close(ctx, g.Dev, g.SID)
 		return nil, &OpenError{reply.Code, reply.Reason}
 	}
-	return &Opened{SessionResponse: SessionResponse{SignedGrant: sg, DeviceICE: reply.ICE, NATSURLs: append([]string(nil), i.c.NATSURLs...), NATSJWT: jwt, InboxPrefix: InboxPrefix(g.SID)}, IssuerCert: signer.Cert, SID: g.SID, Services: reply.Services, ExpiresAt: g.EXP}, nil
+	return &Opened{SessionResponse: SessionResponse{SignedGrant: sg, DeviceICE: reply.ICE, NATSURLs: append([]string(nil), i.c.NATSURLs...), NATSJWT: jwt, InboxPrefix: InboxPrefix(g.SID)}, IssuerCert: signer.Cert, SID: g.SID, Services: reply.Services, ExpiresAt: g.EXP, LANAvailable: p.LANAvailable}, nil
 }
 
 type OpenError struct {

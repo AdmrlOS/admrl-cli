@@ -17,6 +17,8 @@ type Error struct {
 	Code             int
 	RelayNotEntitled bool
 	Err              error
+
+	unreach uint8 // spec/lan.md 6.1 rule 3 class (lan.go); never compared
 }
 
 func (e *Error) Error() string {

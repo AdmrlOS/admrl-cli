@@ -3,8 +3,8 @@ module github.com/qdynamicsco/admrl-cli
 go 1.27.3
 
 require (
-	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261113020008-2475095e9865
-	github.com/AdmrlOS/edgewire v0.0.0-20261113021648-6451991e0ebf
+	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366
+	github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa
 	github.com/fxamacker/cbor/v2 v2.9.6
 	github.com/nats-io/jwt/v2 v2.8.2
 	github.com/nats-io/nats-server/v2 v2.15.1
@@ -42,4 +42,4 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 )
 
-replace github.com/AdmrlOS/edgewire v0.0.0-20261113021648-6451991e0ebf => github.com/AdmrlOS/edgewire-dev v0.0.0-20261113021648-6451991e0ebf
+replace github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa => github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa

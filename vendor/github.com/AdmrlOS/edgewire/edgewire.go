@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"regexp"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	engine "github.com/AdmrlOS/edgewire/internal/client"
 	"github.com/AdmrlOS/edgewire/internal/grant"
+	"github.com/AdmrlOS/edgewire/internal/lancred"
 	"github.com/AdmrlOS/edgewire/internal/path"
 	"github.com/AdmrlOS/edgewire/internal/session"
 	"github.com/AdmrlOS/edgewire/internal/trustchain"
@@ -129,6 +131,13 @@ type Options struct {
 	PoolIdle time.Duration
 	Logger   *slog.Logger
 	Client   *Client
+	// LAN selects LAN sessions (spec/lan.md section 6.1): LANAuto (zero) uses
+	// a stored LAN credential only when the cloud is unreachable, LANNever
+	// never, LANOnly always and without control-plane calls.
+	LAN LANMode
+	// LANAddr is an explicit device address "host[:port]" tried when
+	// discovery gets no answer (spec/lan.md section 5.3).
+	LANAddr string
 
 	cred *credential // resolved by defaults; never set by callers
 }
@@ -144,6 +153,9 @@ type ClientOptions struct {
 	STUNURLs []string
 	// NetChange replaces interface polling with caller network-change notifications.
 	NetChange <-chan struct{}
+	// LANDir is the LAN credential store (spec/lan.md section 6.3); empty
+	// uses ADMRL_LAN_DIR, else $ADMRL_CONFIG_DIR/lan, else <user config dir>/admrl/lan.
+	LANDir string
 }
 type Client struct {
 	net    transport.Net // test-only ICE network injection; nil uses the host stack
@@ -159,6 +171,14 @@ type Client struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	closed   bool
+
+	// LAN (lan.go): store writes, cloud-down markers per API, SA refresh
+	// times, background refreshes, and a discovery hook for tests.
+	lanMu      sync.Mutex
+	downAt     map[string]time.Time
+	refreshed  map[string]time.Time
+	bg         sync.WaitGroup
+	resolveLAN func(context.Context, *lancred.DeviceCert) ([]netip.Addr, error)
 }
 
 func NewClient(o ClientOptions) *Client {
@@ -170,7 +190,7 @@ func NewClient(o ClientOptions) *Client {
 	copy := *h
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Client{tokens: map[string]tokenInfo{}, jwts: map[string]jwtInfo{}, minted: map[string]minted{}, pool: map[string]*pooled{}, opts: o, api: apiClient{http: &copy}, ctx: ctx, cancel: cancel}
+	return &Client{tokens: map[string]tokenInfo{}, jwts: map[string]jwtInfo{}, minted: map[string]minted{}, pool: map[string]*pooled{}, downAt: map[string]time.Time{}, refreshed: map[string]time.Time{}, opts: o, api: apiClient{http: &copy}, ctx: ctx, cancel: cancel}
 }
 
 var shared = NewClient(ClientOptions{})
@@ -226,6 +246,15 @@ func defaults(o Options) (Options, error) {
 	if o.CongestionControl != "" && o.CongestionControl != "bbr" && o.CongestionControl != "cubic" {
 		return o, ErrInvalidArgument
 	}
+	if o.LAN == "" {
+		o.LAN = LANAuto
+	}
+	if (o.LAN != LANAuto && o.LAN != LANNever && o.LAN != LANOnly) || (o.LAN == LANOnly && o.PathPolicy == RelayOnly) || len(o.LANAddr) > 255 {
+		return o, ErrInvalidArgument
+	}
+	if o.LAN == LANOnly {
+		return resolveLANScope(o)
+	}
 	if (o.FixedFEC.K != 0 || o.FixedFEC.M != 0) && (o.FixedFEC.K < 2 || o.FixedFEC.K > 64 || o.FixedFEC.M < 1 || o.FixedFEC.M > 64) {
 		return o, ErrInvalidArgument
 	}
@@ -252,6 +281,7 @@ func (c *Client) Close() error {
 		<-p.ready
 		p.stop()
 	}
+	c.bg.Wait()
 	c.revokeMinted()
 	return nil
 }

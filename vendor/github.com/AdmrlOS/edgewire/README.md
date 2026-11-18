@@ -43,6 +43,13 @@ go run ./examples/http
 exchange, identity generation, grant verification and connection lifecycle.
 Applications do not manage issuer or device private keys.
 
+Offline LAN access (`spec/lan.md`): no setup. After a client has opened a
+LAN-enabled service online once, the SDK holds a LAN credential for it, and `Open`
+reaches the device directly over the local network when the control plane is
+unreachable. `Options.LAN` selects `auto` (default), `never` or `only`;
+`Options.LANAddr` gives an explicit device address. Workloads keep the credential
+across restarts with a persistent `ADMRL_LAN_DIR`.
+
 - `examples/http`: HTTP GET through `Open` to the configured HTTP service.
 - `examples/embed`: stdin/stdout stream through `Open` to a stream service.
 - `examples/udptelemetry`: periodic messages through `Open` with Lossy reliability;
