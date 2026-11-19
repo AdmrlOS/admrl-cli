@@ -89,6 +89,9 @@ type Error struct {
 	// RetryAfter is the Retry-After header of the answer (delay-seconds or
 	// an HTTP date), zero when absent or unparseable. Set by Raw.
 	RetryAfter time.Duration
+	// NoEnvelope is set when the body was not JSON (an edge, proxy or CDN
+	// page rather than the backend's answer).
+	NoEnvelope bool
 }
 
 func (e *Error) Error() string {
@@ -160,7 +163,7 @@ func (c *Client) doAs(ctx context.Context, bearer string, hdr map[string]string,
 			if d := os.Getenv("ADMRL_DEBUG"); d == "1" || d == "true" {
 				fmt.Fprintf(os.Stderr, "admrl: %s %s: HTTP %d, non-JSON body (%d bytes):\n%s\n", method, path, resp.StatusCode, len(raw), strings.TrimSpace(string(raw[:min(len(raw), 2048)])))
 			}
-			return &Error{Status: resp.StatusCode, Message: strings.TrimSpace(http.StatusText(resp.StatusCode))}
+			return &Error{Status: resp.StatusCode, Message: strings.TrimSpace(http.StatusText(resp.StatusCode)), NoEnvelope: true}
 		}
 		return fmt.Errorf("unexpected response from %s: %w", path, jerr)
 	}
@@ -274,6 +277,11 @@ type SSHSession struct {
 	// absent while that key is a legacy entry (spec/trust.md section 7).
 	IssuerCert *trust.SignedObject `json:"issuer_cert,omitempty"`
 	DeviceICE  *rescue.ICEInfo     `json:"device_ice,omitempty"`
+
+	// RescueLANAvailable: the device holds a current LAN device certificate
+	// and the caller may get a rescue LAN credential for this application on
+	// it (POST /v1/cli/rescue/lan/credentials).
+	RescueLANAvailable bool `json:"rescue_lan_available,omitempty"`
 }
 
 // EdgeWire reports whether the session carries a signed rescue.

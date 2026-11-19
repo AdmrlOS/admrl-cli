@@ -1,4 +1,4 @@
-# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366
+# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9
 ## explicit; go 1.27.2
 github.com/AdmrlOS/admiral-edgewire-platform/device
 github.com/AdmrlOS/admiral-edgewire-platform/grant
@@ -28,6 +28,7 @@ github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue/server
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue/signal
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue/stdio
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuegrant
+github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuelan
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuepolicy
 github.com/AdmrlOS/admiral-edgewire-platform/issuer
 github.com/AdmrlOS/admiral-edgewire-platform/meter

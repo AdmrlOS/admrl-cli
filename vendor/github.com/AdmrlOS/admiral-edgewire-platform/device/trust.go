@@ -62,5 +62,9 @@ func (t *Trust) State() trustchain.State { return t.ch.State() }
 // Restore applies a persisted state; it never lowers an accepted seq.
 func (t *Trust) Restore(s trustchain.State) { t.ch.Restore(s) }
 
+// Chain is the underlying standard chain, for verifiers of LAN objects
+// (device certificates) outside this package.
+func (t *Trust) Chain() *trustchain.Chain { return t.ch }
+
 // Roots returns the usable standard roots by kid.
 func (t *Trust) Roots() map[string]trustchain.Root { return t.ch.Roots() }

@@ -32,6 +32,8 @@ type Env struct {
 	noLogin bool
 	// color is --color; the zero value means auto.
 	color ui.Mode
+	// rescueApps are extra --app names of `rescue lan issue` (AddRescueApp).
+	rescueApps map[string]string
 }
 
 // style is the colour style for stdout.

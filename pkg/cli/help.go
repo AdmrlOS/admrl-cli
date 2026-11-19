@@ -35,6 +35,7 @@ func rootFooter() string {
 	return `Environment:
   ADMRL_API              API URL (default ` + api.DefaultBaseURL + `)
   ADMRL_CONFIG_DIR       where the login is stored
+  ADMRL_LAN_DIR          where offline (rescue LAN) credentials are stored (default <config dir>/lan)
   ADMRL_ORG              organisation for document commands
   EDITOR, VISUAL         editor for admrl edit
   NO_COLOR               disable colour (--color always overrides it)

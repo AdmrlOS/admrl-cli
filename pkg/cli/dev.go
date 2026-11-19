@@ -27,7 +27,9 @@ const devNotes = `The background daemon of 'dev start' ends itself after --ttl w
 --keep leaves the session held instead (rejoin it with another 'dev start').
 Exit status: 3 device busy, 4 session expired (the saved session is forgotten), 125 sync or
 session failure under 'dev run'.
-Empty directories are synced. File names are normalised to Unicode NFC: ` + devsync.SupportedNames + `.`
+Empty directories are synced. File names are normalised to Unicode NFC: ` + devsync.SupportedNames + `.
+Offline (--lan): 'dev run', 'dev sync' and a 'dev start' that rejoins a session started online
+work over the local network with a stored rescue LAN credential; a new session needs the API.`
 
 // devFlags are the flags shared by every dev subcommand.
 type devFlags struct {
@@ -37,6 +39,7 @@ type devFlags struct {
 	verbose bool
 	json    bool
 	natsURL string
+	lan     LANFlags
 }
 
 func (f *devFlags) bind(fs *pflag.FlagSet) {
@@ -47,6 +50,7 @@ func (f *devFlags) bind(fs *pflag.FlagSet) {
 	fs.BoolVar(&f.json, "json", false, "print one JSON object per line on stdout (human output goes to stderr)")
 	fs.StringVar(&f.natsURL, "nats", "", "mesh URL override (debugging)")
 	_ = fs.MarkHidden("nats")
+	f.lan.Bind(fs)
 }
 
 // devOut prints events: JSON lines on stdout with --json, else text on
@@ -372,6 +376,8 @@ func (e *Env) devDaemon(ctx context.Context, f *startFlags) (err error) {
 	}
 	if sf, _ := devsync.LoadSession(dir); sf != nil && sf.Session != "" {
 		hello.Session = sf.Session
+	} else if t.s.LAN() {
+		return errors.New("over the local network a developer session can only be rejoined: start it while the API is reachable")
 	}
 	dm := devsync.NewDaemon(f.device, sock)
 	dm.InitialSync, dm.IdleTimeout, dm.Keep = true, f.ttl, f.keep

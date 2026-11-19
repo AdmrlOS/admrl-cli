@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -39,6 +40,22 @@ type LANClient struct {
 	// LANAuth (certificate and carried issuer certificate). It returns the
 	// certificate's device_pub, with which the session checks rule 6.
 	VerifyDevice func(sid string, a *lanauth.LANAuth) (identity.PublicKey, error)
+	// Exchange, if set, replaces the built-in exchange (Cred, IC and
+	// VerifyDevice are then unused): an internal LAN application on its own
+	// ALPN runs its own Auth messages on the control stream and returns the
+	// session id and the authenticated device key. It is required on any ALPN
+	// other than ALPNLAN. A returned *Error is reported as is; other errors
+	// report the device's close code when it refused the session.
+	Exchange func(ctx context.Context, ctrl io.ReadWriter, ch LANChannel) (sid string, devicePub identity.PublicKey, err error)
+}
+
+// LANChannel is what a custom LAN exchange binds its Auth messages to: the
+// connection's TLS state (exporter), this side's and the peer's SPKI, and
+// the peer address.
+type LANChannel struct {
+	TLS                 tls.ConnectionState
+	LocalSPKI, PeerSPKI []byte
+	Remote              net.Addr
 }
 
 // lanMaxPreAuth, lanPerSource: shared pre-auth caps of spec/lan.md 6.2.
@@ -53,7 +70,7 @@ const (
 func (c *Conn) lanClientAuth(ctx context.Context, q *quic.Conn, ctrl *quic.Stream, rec *spkiRec) (tls.ConnectionState, error) {
 	st := q.ConnectionState().TLS
 	lc := c.cfg.LAN
-	if lc == nil || lc.VerifyDevice == nil {
+	if lc == nil || (lc.Exchange == nil && (lc.VerifyDevice == nil || c.cfg.ALPN != ALPNLAN)) {
 		return st, &Error{AuthFailed, "lan client configuration missing"}
 	}
 	local, _ := rec.spki()
@@ -63,6 +80,9 @@ func (c *Conn) lanClientAuth(ctx context.Context, q *quic.Conn, ctrl *quic.Strea
 	}
 	if len(peer) == 0 {
 		return st, &Error{AuthFailed, "no peer certificate"}
+	}
+	if lc.Exchange != nil {
+		return st, c.lanCustomAuth(ctx, q, ctrl, LANChannel{TLS: st, LocalSPKI: local, PeerSPKI: peer, Remote: q.RemoteAddr()})
 	}
 	sid, exp, err := lanExport(st)
 	if err != nil {
@@ -99,6 +119,31 @@ func (c *Conn) lanClientAuth(ctx context.Context, q *quic.Conn, ctrl *quic.Strea
 	c.gmu.Unlock()
 	c.log = c.log.With("sid", sid)
 	return st, nil
+}
+
+// lanCustomAuth runs LANClient.Exchange and binds its result.
+func (c *Conn) lanCustomAuth(ctx context.Context, q *quic.Conn, ctrl *quic.Stream, ch LANChannel) error {
+	stop := context.AfterFunc(ctx, func() { _ = ctrl.SetDeadline(time.Now()) })
+	defer stop()
+	defer ctrl.SetDeadline(time.Time{})
+	sid, devPub, err := c.cfg.LAN.Exchange(ctx, ctrl, ch)
+	if err != nil {
+		var e *Error
+		if errors.As(err, &e) {
+			return e
+		}
+		return peerRefusal(q, err)
+	}
+	if sid == "" || devPub.Validate() != nil {
+		return &Error{AuthFailed, "lan exchange returned no session"}
+	}
+	c.gmu.Lock()
+	c.cfg.initial.SID, c.cfg.initial.DevicePub = sid, devPub
+	g := c.cfg.initial
+	c.g = &g
+	c.gmu.Unlock()
+	c.log = c.log.With("sid", sid)
+	return nil
 }
 
 // peerRefusal reports the device's close code when it refused the session
@@ -463,6 +508,15 @@ type LANAccept struct {
 // LANServeConfig configures LANHandler (device side, ALPN edgewire-lan).
 type LANServeConfig struct {
 	Key *identity.Keypair
+	// ALPN is the handler's application protocol (default ALPNLAN). Any
+	// other ALPN needs Exchange.
+	ALPN string
+	// Exchange, if set, replaces the built-in exchange (VerifyCredential is
+	// then unused): it reads the client's Auth from ctrl, verifies it, runs
+	// admission and only then writes its own Auth, and returns the session's
+	// authority (Policy SID set, DevicePub = Key). A *Error selects the
+	// close code (default GRANT_INVALID); on error nothing of acc runs.
+	Exchange func(ctx context.Context, ctrl io.ReadWriter, ch LANChannel) (*LANAccept, error)
 	// VerifyCredential is spec/lan.md section 4.1 rules 0 to 7 for the
 	// client's LANAuth (credential, carried issuer certificate). A *Error
 	// selects the close code (default GRANT_INVALID). It runs before the
@@ -501,7 +555,10 @@ func LANHandler(cfg LANServeConfig) Handler {
 }
 
 func serveLAN(ctx context.Context, cfg LANServeConfig, in *Incoming) (*Conn, error) {
-	if cfg.Key == nil || cfg.VerifyCredential == nil {
+	if cfg.ALPN == "" {
+		cfg.ALPN = ALPNLAN
+	}
+	if cfg.Key == nil || cfg.ALPN == ALPNStandard || (cfg.Exchange == nil && (cfg.VerifyCredential == nil || cfg.ALPN != ALPNLAN)) {
 		return nil, &Error{Internal, "lan handler misconfigured"}
 	}
 	q := in.Conn
@@ -521,6 +578,24 @@ func serveLAN(ctx context.Context, cfg LANServeConfig, in *Incoming) (*Conn, err
 	}
 	if len(peer) == 0 {
 		return nil, &Error{AuthFailed, "no peer certificate"}
+	}
+	if cfg.Exchange != nil {
+		acc, err := cfg.Exchange(hctx, ctrl, LANChannel{TLS: st, LocalSPKI: in.LocalSPKI, PeerSPKI: peer, Remote: q.RemoteAddr()})
+		if err != nil {
+			var e *Error
+			if !errors.As(err, &e) {
+				err = &Error{GrantInvalid, err.Error()}
+			}
+			return nil, err
+		}
+		snap, err := acc.Policy.Initial()
+		if err != nil || snap.SID == "" || !cfg.Key.Public().Equal(snap.DevicePub) {
+			for _, f := range acc.OnClose {
+				f()
+			}
+			return nil, &Error{GrantInvalid, "lan policy does not match this session"}
+		}
+		return startLAN(cfg, in, q, ctrl, st, acc)
 	}
 	sid, exp, err := lanExport(st)
 	if err != nil {
@@ -577,12 +652,20 @@ func serveLAN(ctx context.Context, cfg LANServeConfig, in *Incoming) (*Conn, err
 		release()
 		return nil, &Error{AuthFailed, err.Error()}
 	}
-	sc := Config{Key: cfg.Key, Policy: acc.Policy, ALPN: ALPNLAN, AuthMode: AuthLAN, Path: &lanPeerPath{q: q, done: make(chan struct{})},
+	return startLAN(cfg, in, q, ctrl, st, acc)
+}
+
+// startLAN builds the established device session of an authenticated LAN
+// connection; acc.OnClose runs if it cannot.
+func startLAN(cfg LANServeConfig, in *Incoming, q *quic.Conn, ctrl *quic.Stream, st tls.ConnectionState, acc *LANAccept) (*Conn, error) {
+	sc := Config{Key: cfg.Key, Policy: acc.Policy, ALPN: cfg.ALPN, AuthMode: AuthLAN, Path: &lanPeerPath{q: q, done: make(chan struct{})},
 		Services: acc.Services, Binding: acc.Binding, Payload: acc.Payload, OnClose: acc.OnClose,
 		CongestionControl: cfg.CongestionControl, Logger: cfg.Logger, Now: cfg.Now, StatsInterval: cfg.StatsInterval}
 	c, err := newConn(sc, identity.RoleDevice)
 	if err != nil {
-		release()
+		for _, f := range acc.OnClose {
+			f()
+		}
 		return nil, err
 	}
 	if in.Estimate != nil {

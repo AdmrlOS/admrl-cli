@@ -46,7 +46,10 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl whoami` | show the signed-in user and expiry |
 | `admrl logout` | revoke the token and delete it locally |
 | `admrl shell [-v] [--service NAME] [--relay\|--direct] [--org ID] [--api URL] [--no-login] <device>` | interactive shell in the device's running workload container |
-| `admrl exec [-i] [-t] [--service NAME] [-v] [--relay\|--direct] [--org ID] [--api URL] [--no-login] <device> [-- cmd args...]` | run a command (or a shell) in the workload container |
+| `admrl exec [-i] [-t] [--service NAME] [-v] [--relay\|--direct] [--lan auto\|never\|only] [--lan-addr HOST[:PORT]] [--org ID] [--api URL] [--no-login] <device> [-- cmd args...]` | run a command (or a shell) in the workload container; offline over the local network when the API is unreachable (see "Offline over the local network") |
+| `admrl rescue lan issue (--device D... \| --fleet F...) --app exec\|dev\|files... [--service S]... [--ttl 24h]` | store a rescue LAN credential for a planned offline visit (fleet scope, longer lifetime; default 24h, maximum 7d) |
+| `admrl rescue lan list [--local]` | list rescue LAN credentials (marks the ones stored on this machine; `--local` or an unreachable API: stored ones only) |
+| `admrl rescue lan revoke <id>` | revoke a rescue LAN credential and delete its stored copy |
 | `admrl get configuration NAME -o compose [--version N]` | print a configuration version (default latest) as a docker-compose.yml. Admiral-only settings (EdgeWire, signature policy, options, desired state, registry credentials) are kept under `x-admrl`, with the configuration id, name and version as provenance, so the file is the whole configuration. Credential-looking environment values are warned about on stderr. A version that compose cannot express exits 1 with the reasons |
 | `admrl apply --compose -f docker-compose.yml [--name NAME \| --configuration ID\|NAME] [--base N\|latest] [--profiles P,...] [--resolve] [--dry-run] [--yes] [--reason TEXT] [--org ID]` | create or update a configuration from a docker-compose file: the server translates it, warnings print to stderr, any error (with its compose path) stops before anything changes (exit 1). A `NAME` that does not exist is created. An existing one (`--configuration`, a `--name` that exists, or the id in an exported file's `x-admrl.configuration`) is checked first against its base version (`--base N`, else the version in the file, else the current one): warnings, Admiral-only settings kept from the base version when the file has no `x-admrl`, and the diff. It then asks before saving a new version (`--yes` skips the question, `--dry-run` stops after the check). When someone saved a newer version first the command exits 3, names who and when, and prints the commands to overwrite (`--base latest`) or start over. `--profiles` enables compose profiles. `--resolve` reads what the server cannot, on your machine: `${VAR}` from the shell and `.env`, `include`, `extends`, `env_file` (inlined into `environment`) and relative file binds (inlined as managed config files, UTF-8, 256 KiB each). A server without compose import answers 404 and the command says so |
 | `admrl dev start <device> <local>:<dest>... [--service NAME]` | hold one service of a multi-service workload on a dev rootfs (sets `Hello.service`); `dev run`, `dev sync` and `dev end` follow the session's service |
@@ -215,6 +218,34 @@ with `-v` so a command's stderr stays its own.
   disabled, transport error); `1` for sign-in or API errors; `2` for usage.
 - On Windows there is no live window resize (the size at start is used).
 
+### Offline over the local network
+
+`exec`, `shell`, `cp` and `dev` keep working when the Admiral API cannot be
+reached, provided this machine and the device share a LAN:
+
+- After an online session whose response says `rescue_lan_available`, the CLI
+  asks for a rescue LAN credential for exactly that device and kind of session
+  (and service) in the background, at most once an hour, with a 10 s timeout.
+  It never delays or fails the session; errors are shown only with `-v`.
+- When the API does not answer within 5 s, or the connection fails (DNS,
+  refused, reset, unreachable, an edge or proxy 502/503/504 page), and a stored
+  unexpired credential covers the device, the session runs over the local
+  network: the device is found by its keyed mDNS name, then `--lan-addr`, then
+  the last address that worked. Any answer of the API itself (401, 403, 404,
+  a 5xx with the API's error body) is final and never falls back.
+- Offline, `<device>` must be a UUID, `<uuid>.admrl`, or a name this machine
+  has used online before (names need the API).
+- `--lan never` turns it off; `--lan only` skips the API entirely.
+- A developer session cannot be started offline; one started online can be
+  rejoined (`dev run`, `dev sync`, `dev start` again).
+- Credentials are bound to a key on this machine and to the organisation; the
+  device checks them itself. Stored under `$ADMRL_LAN_DIR`, else
+  `$ADMRL_CONFIG_DIR/lan`, else the config directory's `lan/`:
+  `holder.key` and `rescue/<api host>/<org>/rl_<id>.json` (mode 0600, directories 0700).
+- `admrl rescue lan issue` stores one by hand: for a whole fleet, or longer
+  than the default 24 hours (up to 7 days), before a visit to a site without
+  internet.
+
 ### Inline sign-in
 
 If you are signed out, the login has expired, was revoked, or is for a
@@ -288,6 +319,11 @@ program. `Config` fields:
   `cli.AnnotationNoStore`) or add flags to built-in commands (`root.Find`).
   Commands use `Env` (`AuthClient`, `Relogin`, `SignedOut`, `Stdin/Stdout/Stderr`,
   `StdinIsTerminal`, `Style`, `Name`) and `cli.Args`, `cli.UsageError`.
+  `Env.OpenRescue(ctx, cli.RescueOpen{...})` opens a rescue session for any
+  application with the same `--lan` rule and automatic rescue LAN issue as
+  `exec` (`cli.LANFlags` binds `--lan`/`--lan-addr`); `Env.AddRescueApp(name,
+  app)` adds an `--app` name to `rescue lan issue`. A rescue session over the
+  LAN is an `sshproxy.Session` with `LAN()` true.
 - `ExecSession(cmd) *cli.ExecSession`: the session `shell` and `exec` open
   (issuer call, rescue application, target, expected mode, notice); nil keeps
   the workload exec session.

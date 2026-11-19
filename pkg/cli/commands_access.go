@@ -19,7 +19,9 @@ one (the error lists them, exit 2).
 
 Exit codes: the command's own, 128+N when killed by signal N, 127 when the container has no
 shell, 125 for any other failure of the session itself.
-Ctrl-C reaches the remote process; without a terminal INT/TERM/HUP are forwarded.`
+Ctrl-C reaches the remote process; without a terminal INT/TERM/HUP are forwarded.
+
+` + lanNote
 
 func (e *Env) shellCmd() *cobra.Command {
 	var f execFlags
@@ -53,6 +55,7 @@ func (e *Env) execCmdTree() *cobra.Command {
 			"  admrl exec edge-1 -- ls -l /data          one command; stdout/stderr/exit code pass through",
 			"  admrl exec edge-1 --service db -- psql    in the db service of a multi-service workload",
 			"  admrl exec edge-1 -it -- sh               -i keep stdin open, -t allocate a terminal",
+			"  admrl exec 6a0d8c6e-5b7f-4c41-9d0e-1a2b3c4d5e6f --lan only -- uptime   over the local network, no API",
 			"  tar c . | admrl exec edge-1 -i -- tar x -C /data"),
 		Annotations: map[string]string{annPassthrough: "1"},
 		Args:        deviceThenCommand("admrl exec"),
@@ -75,10 +78,11 @@ func (e *Env) cpCmd2() *cobra.Command {
 		Short: "upload files into a configured volume",
 		Long: "Uploads local files and directories into a configured volume of a device over a workload-files\n" +
 			"session. Files go into <path> as with cp into a directory; nothing already on the volume is\n" +
-			"deleted. Needs workload_exec. Download is not supported yet.",
-		Example: "  admrl cp ./config.yaml ./certs edge-1:data/etc    upload into the \"data\" volume under etc/",
-		Args:    posArgs(2, -1, "local-path", "device:volume"),
-		RunE:    func(cmd *cobra.Command, a []string) error { return e.cpCmd(cmd.Context(), &f, maxSize, a) },
+			"deleted. Needs workload_exec. Download is not supported yet.\n\n" + lanNote,
+		Example: lines("  admrl cp ./config.yaml ./certs edge-1:data/etc    upload into the \"data\" volume under etc/",
+			"  admrl cp ./fix.conf 6a0d8c6e-5b7f-4c41-9d0e-1a2b3c4d5e6f:data --lan only   over the local network, no API"),
+		Args: posArgs(2, -1, "local-path", "device:volume"),
+		RunE: func(cmd *cobra.Command, a []string) error { return e.cpCmd(cmd.Context(), &f, maxSize, a) },
 	}
 	f.bind(c.Flags())
 	c.Flags().Int64Var(&maxSize, "max-file-size", devsync.DefaultMaxFileSize, "refuse files larger than this many bytes")

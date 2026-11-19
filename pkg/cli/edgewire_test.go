@@ -48,7 +48,14 @@ type ewFixture struct {
 	rescueCertForCustomer bool
 	// replyClose makes the web target answer once and close (an HTTP/1.0 server).
 	replyClose atomic.Bool
+	// rescueLAN sets rescue_lan_available in session open responses.
+	rescueLAN atomic.Bool
+	// roots are the trust file entries the fixture installed.
+	roots []map[string]string
 }
+
+// trustEntries are the fixture's trust file entries (to merge with others).
+func (f *ewFixture) trustEntries(*testing.T) []map[string]string { return f.roots }
 
 // setExecScript sets what the fake device does on an exec stream.
 func (f *ewFixture) setExecScript(sc func(execproto.StartRequest, io.ReadWriter)) {
@@ -132,6 +139,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 		}
 		return stdCert
 	}
+	f.roots = keyFile
 	kb, _ := json.Marshal(keyFile)
 	kp := filepath.Join(t.TempDir(), "trust.json")
 	if err := os.WriteFile(kp, kb, 0o600); err != nil {
@@ -252,6 +260,9 @@ func newEWFixture(t *testing.T) *ewFixture {
 				}
 				if isExec {
 					resp["mode"] = mode
+				}
+				if f.rescueLAN.Load() {
+					resp["rescue_lan_available"] = true
 				}
 				reply(w, 200, "ok", resp)
 			case <-time.After(10 * time.Second):

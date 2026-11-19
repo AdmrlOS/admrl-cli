@@ -129,7 +129,45 @@ type Session struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	closeOnce sync.Once
+	// lan is set for a session over the local network (OpenLAN).
+	lan *lanDialer
 }
+
+// lanDialer hands out the first LAN session, then dials new ones (after a
+// link loss in a developer session).
+type lanDialer struct {
+	mu     sync.Mutex
+	first  *rescue.Session
+	redial func(ctx context.Context) (*rescue.Session, error)
+}
+
+func (d *lanDialer) next(ctx context.Context) (*rescue.Session, error) {
+	d.mu.Lock()
+	c := d.first
+	d.first = nil
+	d.mu.Unlock()
+	if c != nil {
+		select {
+		case <-c.Done():
+		default:
+			return c, nil
+		}
+	}
+	return d.redial(ctx)
+}
+
+// OpenLAN wraps an established rescue LAN session (rescue.DialLAN) so Run,
+// Proxy and Connect use it like a cloud session; redial opens another one
+// when the first has ended. A LAN session has no grant, no renewal and no
+// backend session: Credential carries the device and organisation only.
+func OpenLAN(first *rescue.Session, redial func(ctx context.Context) (*rescue.Session, error), deviceID, org string, opts Options) *Session {
+	opts.defaults()
+	opts.DeviceID = deviceID
+	return &Session{opts: opts, cred: &api.SSHSession{DeviceID: deviceID, Org: org}, lan: &lanDialer{first: first, redial: redial}}
+}
+
+// LAN reports whether the session runs over the local network.
+func (s *Session) LAN() bool { return s.lan != nil }
 
 // OpenWith obtains a session credential from issue and connects to the mesh.
 func OpenWith(ctx context.Context, issue SessionFunc, opts Options) (*Session, error) {
@@ -327,6 +365,16 @@ func (s *Session) Connect(ctx context.Context) (*Conn, error) {
 // connect dials and starts grant renewal. stop ends renewal and the dial.
 func (s *Session) connect(ctx context.Context) (*rescue.Session, func(), error) {
 	o := &s.opts
+	if s.lan != nil {
+		c, err := s.lan.next(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		s.mu.Lock()
+		s.rescue = c
+		s.mu.Unlock()
+		return c, func() { _ = c.Close() }, nil
+	}
 	chain := o.Trust
 	if chain == nil {
 		var err error

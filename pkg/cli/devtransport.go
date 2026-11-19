@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
@@ -25,6 +24,7 @@ type devTransport struct {
 	logger    *log.Logger
 
 	s        *sshproxy.Session
+	rs       *Rescue
 	deviceID string
 	maxLife  int // seconds, from the fleet setting via the session response
 
@@ -56,17 +56,8 @@ func (t *devTransport) open(ctx context.Context) error {
 	} else if t.f.direct {
 		mode = sshproxy.DirectOnly
 	}
-	attempt := func() (*sshproxy.Session, error) {
-		c, err := e.execAPIClient(ctx, t.df, t.deviceArg)
-		if err != nil {
-			return nil, err
-		}
-		id, err := resolve(ctx, c, "devices", strings.TrimSuffix(t.deviceArg, ".admrl"))
-		if err != nil {
-			return nil, err
-		}
-		t.deviceID = id
-		issue := func(ctx context.Context, device string, k api.SessionKeys) (*api.SSHSession, error) {
+	issue := func(c *api.Client) sshproxy.SessionFunc {
+		return func(ctx context.Context, device string, k api.SessionKeys) (*api.SSHSession, error) {
 			if t.target == "files" {
 				return c.FilesSession(ctx, device, k)
 			}
@@ -77,27 +68,16 @@ func (t *devTransport) open(ctx context.Context) error {
 			t.maxLife = ds.MaxLifeS
 			return &ds.SSHSession, nil
 		}
-		src := e.ewSource(c)
-		s, err := sshproxy.OpenWith(ctx, issue, sshproxy.Options{
-			DeviceID: id, Mode: mode, NATSURL: t.f.natsURL, Log: t.logger, Debug: t.f.verbose, Quiet: true,
-			Name: t.target, Application: t.application(), RenewCert: src.RenewCert, End: src.End,
-		})
-		if api.IsStatus(err, 401) {
-			err = &reloginError{err: err, token: c.Token, base: c.BaseURL}
-		}
-		return s, err
 	}
-	s, err := attempt()
-	var rl *reloginError
-	if errors.As(err, &rl) && e.autoLoginOK() {
-		if lerr := e.ensureLogin(ctx, rl.base, rl.token, "your login is no longer valid (expired or signed out elsewhere)"); lerr != nil {
-			return lerr
-		}
-		s, err = attempt()
-	}
+	rs, err := e.openRescue(ctx, RescueOpen{
+		API: t.df.api, Org: t.df.org, NoLogin: t.df.noLogin, Device: t.deviceArg, Application: t.application(),
+		LAN: t.f.lan, Issue: issue, Verbose: t.f.verbose,
+		Options: sshproxy.Options{Mode: mode, NATSURL: t.f.natsURL, Log: t.logger, Debug: t.f.verbose, Quiet: true, Name: t.target},
+	})
 	if err != nil {
-		if errors.As(err, &rl) {
-			err = rl.err
+		var ue *exitErr
+		if errors.As(err, &ue) {
+			return err
 		}
 		t.lastAuth = api.IsStatus(err, 401) || api.IsStatus(err, 403)
 		var apiErr *api.Error
@@ -106,13 +86,16 @@ func (t *devTransport) open(ctx context.Context) error {
 		}
 		return e.signedOut(err)
 	}
-	t.s = s
+	t.rs, t.s, t.deviceID = rs, rs.Session, rs.DeviceID
 	return nil
 }
 
 // grantExpired reports whether the session's current grant can no longer be
 // used to dial, so the credential has to be issued again.
 func (t *devTransport) grantExpired() bool {
+	if t.s.LAN() {
+		return false // a LAN session has no grant; each dial checks the credential
+	}
 	cred := t.s.Credential()
 	if cred.SignedGrant == nil {
 		return true
@@ -122,6 +105,8 @@ func (t *devTransport) grantExpired() bool {
 }
 
 // sessionID is the rescue SID of the current credential (the dev session id).
+// Over the LAN there is no grant id: "" (files sessions ignore it; a dev
+// session over the LAN can only rejoin one started online).
 func (t *devTransport) sessionID() string { return t.s.Credential().SessionID }
 
 // dial is the devsync.Dialer: a connection that lives as long as the
@@ -129,8 +114,8 @@ func (t *devTransport) sessionID() string { return t.s.Credential().SessionID }
 func (t *devTransport) dial(callCtx context.Context) (devsync.Conn, error) {
 	if t.s == nil || t.grantExpired() {
 		if t.s != nil {
-			t.s.Close()
-			t.s = nil
+			t.rs.Close()
+			t.s, t.rs = nil, nil
 		}
 		if err := t.open(callCtx); err != nil {
 			return nil, t.gate.Observe(err, t.lastAuth)
@@ -150,8 +135,8 @@ func (t *devTransport) dial(callCtx context.Context) (devsync.Conn, error) {
 
 func (t *devTransport) close() {
 	if t.s != nil {
-		t.s.Close()
-		t.s = nil
+		t.rs.Close()
+		t.s, t.rs = nil, nil
 	}
 }
 

@@ -118,3 +118,22 @@ func VerifyRescue(ch *rescue.Chain, cert *trust.SignedObject, sg rescue.SignedGr
 	}
 	return rescue.Verify(ch.Store(), sg)
 }
+
+// StandardChain builds the standard-scope chain from the trust file (JSON()):
+// rescue LAN dials verify device certificates, which are standard-scope
+// objects, against it.
+func StandardChain() (*trust.Chain, error) {
+	b, err := JSON()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := ParseConfig(b)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := trust.New(cfg, trust.Options{Scopes: []string{grant.ScopeStandard}})
+	if err != nil {
+		return nil, fmt.Errorf("EdgeWire standard issuer keys: %w", err)
+	}
+	return ch, nil
+}

@@ -54,13 +54,18 @@ type LANCredentialParams struct {
 	TTL                time.Duration
 }
 
-// lanSigner picks the certified standard key for an object requested to
-// expire at exp, clamping exp to its certificate (spec/lan.md section 1).
-// Legacy keys are considered only through their certificates.
-func (i *Issuer) lanSigner(now time.Time, exp int64) (*lancred.Issuer, int64, error) {
+// Now is the issuer's clock (Config.Now).
+func (i *Issuer) Now() time.Time { return i.c.Now() }
+
+// CertifiedSigner is SignerFor restricted to root-certified keys: legacy
+// keys count only through their certificates, Signer.Cert is always set and
+// Signer.EXP is clamped to that certificate. Offline verifiers (LAN objects
+// of any scope) accept certified signers only. It fails with
+// ErrNoCertifiedKey when no certified key of scope may sign now.
+func (i *Issuer) CertifiedSigner(scope string, now time.Time, exp int64) (Signer, error) {
 	revoked, err := revokedKIDs(i.c.Revocations, now)
 	if err != nil {
-		return nil, 0, err
+		return Signer{}, err
 	}
 	var certified []*key
 	for _, k := range i.keys {
@@ -70,9 +75,19 @@ func (i *Issuer) lanSigner(now time.Time, exp int64) (*lancred.Issuer, int64, er
 			certified = append(certified, &c)
 		}
 	}
-	s, err := selectKey(certified, revoked, grant.ScopeStandard, now, exp)
+	s, err := selectKey(certified, revoked, scope, now, exp)
 	if err != nil || s.Cert == nil {
-		return nil, 0, ErrNoCertifiedKey
+		return Signer{}, ErrNoCertifiedKey
+	}
+	return s, nil
+}
+
+// lanSigner picks the certified standard key for an object requested to
+// expire at exp, clamping exp to its certificate (spec/lan.md section 1).
+func (i *Issuer) lanSigner(now time.Time, exp int64) (*lancred.Issuer, int64, error) {
+	s, err := i.CertifiedSigner(grant.ScopeStandard, now, exp)
+	if err != nil {
+		return nil, 0, err
 	}
 	li, err := lancred.NewIssuer(s.Issuer.Key, *s.Cert)
 	if err != nil {
@@ -215,15 +230,26 @@ func (i *Issuer) VerifyLANCredential(o lancred.Signed) (*lancred.Credential, err
 // the subject dev, cred_sha256 against edgewire_lan_credentials and
 // cert.org == record.org.
 func (i *Issuer) VerifyLANBinding(b meter.LANBinding) (*lancred.DeviceCert, error) {
-	cert, err := meter.VerifyLANBinding(b)
+	if _, err := meter.VerifyLANBinding(b); err != nil {
+		return nil, err
+	}
+	return i.VerifyOwnDeviceCert(b.Cert)
+}
+
+// VerifyOwnDeviceCert checks that a device certificate was signed by one of
+// this issuer's certified standard keys, including expired and revoked ones
+// (records about sessions already carried), and that its body is valid. Time
+// is not checked: admission of device records decides on that.
+func (i *Issuer) VerifyOwnDeviceCert(o lancred.Signed) (*lancred.DeviceCert, error) {
+	cert, err := lancred.DecodeDeviceCert(o.Body)
 	if err != nil {
 		return nil, err
 	}
-	pub, _, ok := i.ownCertified(b.Cert.KID)
+	pub, _, ok := i.ownCertified(o.KID)
 	if !ok {
 		return nil, lancred.ErrUntrusted
 	}
-	if err := b.Cert.VerifyDomain(lancred.DomainDeviceCert, pub); err != nil {
+	if err := o.VerifyDomain(lancred.DomainDeviceCert, pub); err != nil {
 		return nil, lancred.ErrSignature
 	}
 	if err := cert.Check(); err != nil {

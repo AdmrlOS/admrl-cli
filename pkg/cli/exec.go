@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
 	"github.com/qdynamicsco/admrl-cli/internal/execclient"
@@ -86,6 +87,7 @@ type execFlags struct {
 	natsURL string
 	stdinOn bool
 	ttyOn   bool
+	lan     LANFlags
 }
 
 // bind registers the flags.
@@ -97,6 +99,7 @@ func (f *execFlags) bind(fs *pflag.FlagSet) {
 	fs.BoolVar(&f.direct, "direct", false, "fail rather than relay")
 	fs.StringVar(&f.natsURL, "nats", "", "mesh URL override (debugging)")
 	_ = fs.MarkHidden("nats")
+	f.lan.Bind(fs)
 }
 
 // bindIT adds -i and -t, shared by exec and dev run.
@@ -119,6 +122,9 @@ type ExecSession struct {
 	// Notice, if set, is printed to stderr as "<name>: <Notice>" once the
 	// grant is verified, before the command starts.
 	Notice string
+	// LANTTL is the lifetime asked for the automatic rescue LAN credential
+	// after an online session (0 = the API's default).
+	LANTTL time.Duration
 }
 
 // workloadExec is the session shell and exec open by default.
@@ -234,37 +240,15 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 			return &s.SSHSession, nil
 		}
 	}
-	attempt := func() (*sshproxy.Session, error) {
-		c, err := e.execAPIClient(ctx, &f.df, deviceArg)
-		if err != nil {
-			return nil, err
-		}
-		id, err := resolve(ctx, c, "devices", strings.TrimSuffix(deviceArg, ".admrl"))
-		if err != nil {
-			return nil, err
-		}
-		src := e.ewSource(c)
-		s, err := sshproxy.OpenWith(ctx, issue(c), sshproxy.Options{
-			DeviceID: id, Mode: mode, NATSURL: f.natsURL, Log: logger, Debug: f.verbose, Quiet: true,
-			Name: "exec", Application: kind.Application, RenewCert: src.RenewCert, End: src.End,
-		})
-		if api.IsStatus(err, 401) {
-			err = &reloginError{err: err, token: c.Token, base: c.BaseURL}
-		}
-		return s, err
-	}
-	s, err := attempt()
-	var rl *reloginError
-	if errors.As(err, &rl) && e.autoLoginOK() {
-		// Revoked or expired server-side: sign in again once, retry once.
-		if lerr := e.ensureLogin(ctx, rl.base, rl.token, "your login is no longer valid (expired or signed out elsewhere)"); lerr != nil {
-			return lerr
-		}
-		s, err = attempt()
-	}
+	rs, err := e.openRescue(ctx, RescueOpen{
+		API: f.df.api, Org: f.df.org, NoLogin: f.df.noLogin, Device: deviceArg, Application: kind.Application, Service: f.service,
+		LAN: f.lan, Issue: issue, Verbose: f.verbose, IssueTTL: kind.LANTTL,
+		Options: sshproxy.Options{Mode: mode, NATSURL: f.natsURL, Log: logger, Debug: f.verbose, Quiet: true, Name: "exec"},
+	})
 	if err != nil {
-		if errors.As(err, &rl) {
-			err = rl.err
+		var ue *exitErr
+		if errors.As(err, &ue) {
+			return err
 		}
 		var apiErr *api.Error
 		if errors.As(err, &apiErr) && apiErr.Status != 401 {
@@ -275,24 +259,27 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 		}
 		return e.signedOut(err)
 	}
-	defer s.Close()
+	defer rs.Close()
+	s := rs.Session
 
-	cred := s.Credential()
-	// This preflight is not authorization: Dial verifies the signature and
-	// pins the same command-selected application before opening any stream.
-	trust, err := ewtrust.LoadTrust()
-	if err != nil {
-		return err
-	}
-	g, err := ewtrust.VerifyRescue(trust, cred.IssuerCert, *cred.SignedGrant)
-	if errors.Is(err, ewtrust.ErrAuthFailed) {
-		return err
-	}
-	if err != nil || g.Application != kind.Application || len(g.Targets) != 1 || g.Targets[0] != kind.Target {
-		return errors.New("the API granted a different kind of session than requested; refusing")
-	}
-	if es != nil && es.Mode != "" && kind.Mode != "" && es.Mode != kind.Mode {
-		return fmt.Errorf("the API granted mode %q, not what was requested; refusing", es.Mode)
+	if !s.LAN() {
+		cred := s.Credential()
+		// This preflight is not authorization: Dial *** the signature and
+		// pins the same command-selected application before opening any stream.
+		trust, err := ewtrust.LoadTrust()
+		if err != nil {
+			return err
+		}
+		g, err := ewtrust.VerifyRescue(trust, cred.IssuerCert, *cred.SignedGrant)
+		if errors.Is(err, ewtrust.ErrAuthFailed) {
+			return err
+		}
+		if err != nil || g.Application != kind.Application || len(g.Targets) != 1 || g.Targets[0] != kind.Target {
+			return errors.New("the API granted a different kind of session than requested; refusing")
+		}
+		if es != nil && es.Mode != "" && kind.Mode != "" && es.Mode != kind.Mode {
+			return fmt.Errorf("the API granted mode %q, not what was requested; refusing", es.Mode)
+		}
 	}
 	if kind.Notice != "" {
 		fmt.Fprintln(e.stderr, e.name()+": "+kind.Notice)

@@ -227,3 +227,22 @@ func NewSID(application string) (string, error) {
 	}
 	return grant.NewSIDWithPrefix(strings.TrimSuffix(b.prefix, "_"))
 }
+
+// Target returns the single target an application binds (ssh, exec, debug,
+// dev, files).
+func Target(application string) (string, bool) {
+	b, ok := binding[application]
+	return b.target, ok
+}
+
+// SIDPrefix returns the cloud session id prefix of an application (wx_,
+// ssh_, ...). Device handlers dispatch on it.
+func SIDPrefix(application string) (string, bool) {
+	b, ok := binding[application]
+	return b.prefix, ok
+}
+
+// SessionParams resolves the fixed rescue transport preset with lim.
+func SessionParams(lim grant.Limits) (grant.Params, error) {
+	return grant.ResolveWith(preset, grant.TransportParams{}, lim)
+}

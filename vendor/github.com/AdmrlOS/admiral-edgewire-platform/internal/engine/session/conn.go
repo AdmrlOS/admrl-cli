@@ -247,7 +247,10 @@ func newConn(cfg Config, role identity.Role) (*Conn, error) {
 	if cfg.Key == nil || cfg.Policy == nil || cfg.Path == nil || cfg.ALPN == "" {
 		return nil, errors.New("session: key, grant, path and alpn are required")
 	}
-	if (cfg.AuthMode == AuthLAN) != (cfg.ALPN == ALPNLAN) || cfg.AuthMode > AuthLAN {
+	// ALPNLAN is LAN Auth only and ALPNStandard grant Auth only; an
+	// internal LAN application runs LAN Auth on its own ALPN with its own
+	// exchange (LANClient.Exchange, LANServeConfig.Exchange).
+	if cfg.AuthMode > AuthLAN || (cfg.ALPN == ALPNLAN && cfg.AuthMode != AuthLAN) || (cfg.AuthMode == AuthLAN && cfg.ALPN == ALPNStandard) {
 		return nil, errors.New("session: auth mode and alpn do not match")
 	}
 	g, err := cfg.Policy.Initial()

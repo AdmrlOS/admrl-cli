@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,6 +47,7 @@ func newDocAPI(t *testing.T) *docAPI {
 		d.reqs = append(d.reqs, recorded{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Clone(), string(b)})
 		h := d.routes[r.Method+" "+r.URL.Path]
 		d.mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(b))
 		if h == nil {
 			w.WriteHeader(404)
 			_, _ = io.WriteString(w, `{"message":"no route"}`)

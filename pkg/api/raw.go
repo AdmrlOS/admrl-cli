@@ -185,8 +185,11 @@ func ParseError(status int, raw []byte) *Error {
 		if e.Fields == nil {
 			e.Fields = validationFields(m)
 		}
-	} else if s := strings.TrimSpace(string(raw)); s != "" && len(s) < 512 && !strings.HasPrefix(s, "<") {
-		e.Message = s
+	} else {
+		e.NoEnvelope = true
+		if s := strings.TrimSpace(string(raw)); s != "" && len(s) < 512 && !strings.HasPrefix(s, "<") {
+			e.Message = s
+		}
 	}
 	if e.Message == "" && e.Code != "" {
 		e.Message = e.Code

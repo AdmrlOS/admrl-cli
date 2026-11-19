@@ -3,7 +3,7 @@ module github.com/qdynamicsco/admrl-cli
 go 1.27.3
 
 require (
-	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366
+	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9
 	github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa
 	github.com/fxamacker/cbor/v2 v2.9.6
 	github.com/nats-io/jwt/v2 v2.8.2

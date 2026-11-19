@@ -87,6 +87,11 @@ type LANConfig struct {
 	Now func() time.Time
 	// ALPNHandlers are extra ALPNs on the same port (wave 8 rescue LAN).
 	ALPNHandlers map[string]ALPNHandler
+	// CustomerOff stops offering edgewire-lan (and ends its sessions with
+	// DISABLED) while the listener and responder keep serving ALPNHandlers:
+	// an internal LAN application is enabled independently of the
+	// organisation's customer LAN setting. It needs at least one handler.
+	CustomerOff bool
 	// OnLANBinding receives each LAN session's signed binding before its
 	// observer is created, so the agent spools it ahead of the session's
 	// first usage record (spec/lan.md 7.2). It must not block.
@@ -192,6 +197,9 @@ func normalizeLAN(c LANConfig) (LANConfig, error) {
 		if k == "" || k == session.ALPNLAN || k == session.ALPNStandard || h == nil {
 			return c, fmt.Errorf("device: bad extra LAN ALPN %q", k)
 		}
+	}
+	if c.CustomerOff && len(c.ALPNHandlers) == 0 {
+		return c, errors.New("device: LAN with the customer ALPN off needs another handler")
 	}
 	return c, nil
 }
@@ -415,7 +423,7 @@ func (l *lanServer) apply(c LANConfig, replace bool) error {
 	}
 	orgChanged := old != nil && l.cert != nil && old.Org != l.cert.Org
 	var ending []*lanSession
-	if l.cert == nil {
+	if l.cert == nil || c.CustomerOff {
 		ending = l.liveLocked(func(*lanSession) bool { return true })
 	}
 	l.mu.Unlock()
@@ -524,8 +532,11 @@ func (l *lanServer) bindAddrs() ([]netip.Addr, error) {
 }
 
 func (l *lanServer) handlers() map[string]session.Handler {
-	h := map[string]session.Handler{session.ALPNLAN: session.LANHandler(session.LANServeConfig{Key: l.s.c.Key, VerifyCredential: l.verify, OnSession: l.onSession,
-		CongestionControl: l.s.c.CongestionControl, Logger: l.s.c.Logger, Now: l.now})}
+	h := map[string]session.Handler{}
+	if !l.cfg.CustomerOff {
+		h[session.ALPNLAN] = session.LANHandler(session.LANServeConfig{Key: l.s.c.Key, VerifyCredential: l.verify, OnSession: l.onSession,
+			CongestionControl: l.s.c.CongestionControl, Logger: l.s.c.Logger, Now: l.now})
+	}
 	for k, v := range l.cfg.ALPNHandlers {
 		h[k] = v
 	}
@@ -635,10 +646,10 @@ func lanRefuse(code session.ErrorCode, reason string) error {
 // verify is spec/lan.md section 4.1 rules 0 to 7.
 func (l *lanServer) verify(ctx context.Context, sid string, a *lanauth.LANAuth, _ net.Addr) (*session.LANAccept, error) {
 	l.mu.Lock()
-	cert, certObj, ic, ch := l.cert, l.cfg.Cert, l.cfg.IssuerCert, l.cfg.Trust.ch
+	cert, certObj, ic, ch, off := l.cert, l.cfg.Cert, l.cfg.IssuerCert, l.cfg.Trust.ch, l.cfg.CustomerOff
 	l.mu.Unlock()
 	now := l.now()
-	if cert == nil { // rule 0
+	if cert == nil || off { // rule 0
 		return nil, lanRefuse(session.Disabled, "lan disabled")
 	}
 	var icp *trustchain.SignedObject
@@ -716,7 +727,7 @@ func (x *lanSession) admit() error {
 	l, s := x.l, x.l.s
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.stopped || l.cert == nil {
+	if l.stopped || l.cert == nil || l.cfg.CustomerOff {
 		return lanRefuse(session.Disabled, "lan disabled")
 	}
 	if l.isRevokedLocked(x.cred) {

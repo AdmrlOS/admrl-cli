@@ -1,5 +1,5 @@
-github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366 h1:fQT5Vxv4Aa9E1vyfUdgqYRpSaUQJb1VdgIelIOayb6g=
-github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261118112510-354202735366/go.mod h1:3aA5Wzuadhl/EmNC2UfI+/j1sFHx2XvI4rB3WPxUf/Y=
+github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9 h1:/t+IR6JkPiw4baETUMvyiA3Bfco2CK3MCTek90uHcSE=
+github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9/go.mod h1:3aA5Wzuadhl/EmNC2UfI+/j1sFHx2XvI4rB3WPxUf/Y=
 github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa h1:bFDwHuSTmmD3lDcams+KBkLurAChCck3b0fUwARDBDM=
 github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa/go.mod h1:C4857utNYicyva99k3uXgZa8tf32/VLby63kwhC2IDc=
 github.com/AdmrlOS/quic-go v0.65.0-admrl.1 h1:u9oPfRLCh2NogVOy7IBXfcvkl/P53c6MJg8ni8suVj0=
