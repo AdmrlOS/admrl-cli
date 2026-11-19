@@ -34,6 +34,15 @@ var (
 	IssueTimeout = 10 * time.Second
 )
 
+// DeviceUnreachable reports whether err is the backend's answer that it
+// cannot reach the device (409 or 504 with error_code device_unreachable).
+// The control plane is up but cannot open a session either, so a stored
+// credential may take over (EdgeWire spec lan.md 6.1 rule 3).
+func DeviceUnreachable(err error) bool {
+	var ae *api.Error
+	return errors.As(err, &ae) && ae.Code == "device_unreachable" && (ae.Status == 409 || ae.Status == 504)
+}
+
 // ErrNoResponse means the API sent no response within FirstResponseBudget.
 var ErrNoResponse = errors.New("no response from the API")
 

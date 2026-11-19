@@ -267,6 +267,10 @@ func (e *Env) openRescue(ctx context.Context, r RescueOpen) (*Rescue, error) {
 				debugf("cannot reach %s (%v); trying the local network", hostOfURL(base), apiErr)
 				return lan(apiErr)
 			}
+			if apiErr != nil && rescuelan.DeviceUnreachable(apiErr) {
+				debugf("%s cannot reach the device; trying the local network", hostOfURL(base))
+				return lan(apiErr)
+			}
 		}
 		return nil, err
 	}

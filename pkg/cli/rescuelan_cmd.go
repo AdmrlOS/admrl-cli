@@ -265,7 +265,7 @@ func (e *Env) rescueLANList(ctx context.Context, df *docFlags, localOnly bool) e
 			if r.RevokedAt != nil {
 				state = "revoked"
 			}
-			add(r.ID, r.ExpiresAt, r.Scope, state)
+			add(r.ID, r.ExpiresAt, r.Scope(), state)
 		}
 	}
 	if note != "" {

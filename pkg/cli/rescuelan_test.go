@@ -222,6 +222,12 @@ func TestLANOnlyAndVerdicts(t *testing.T) {
 	if code, out, errOut := runIn(t, "exec", testDevice, "--", "id"); code != 7 || out != "lan:id\n" {
 		t.Fatalf("502: %d %q %q", code, out, errOut)
 	}
+	// The backend cannot reach the device (409 device_unreachable): the
+	// control plane cannot open a session, so the LAN is used.
+	d.json("POST /v1/cli/workload/exec/session", 409, map[string]any{"code": 409, "msg": "the device did not answer", "data": map[string]any{"error_code": "device_unreachable"}})
+	if code, out, errOut := runIn(t, "exec", testDevice, "--", "id"); code != 7 || out != "lan:id\n" {
+		t.Fatalf("device_unreachable: %d %q %q", code, out, errOut)
+	}
 	// 503 with the backend's envelope: a verdict.
 	d.json("POST /v1/cli/workload/exec/session", 503, map[string]any{"code": 503, "msg": "sessions unavailable"})
 	if code, _, errOut := runIn(t, "exec", testDevice, "--", "id"); code == 7 || !strings.Contains(errOut, "sessions unavailable") {
@@ -358,11 +364,11 @@ func TestRescueLANCommands(t *testing.T) {
 	}
 	id := stored[0].ID
 	d.json("GET /v1/cli/rescue/lan/credentials", 200, map[string]any{"code": 200, "data": []map[string]any{
-		{"id": id, "expires_at": stored[0].ExpiresAt, "scope": map[string]any{"organisation_id": testOrg, "devices": []string{testDevice}, "apps": []string{"workload-exec", "workload-files"}}},
-		{"id": "rl_00000000000000000000", "expires_at": time.Now().Add(time.Hour), "scope": map[string]any{"organisation_id": testOrg, "fleets": []string{testFleet}, "apps": []string{"workload-exec"}}},
+		{"id": id, "expires_at": stored[0].ExpiresAt, "organisation_id": testOrg, "devices": []string{testDevice}, "apps": []string{"workload-exec", "workload-files"}},
+		{"id": "rl_00000000000000000000", "expires_at": time.Now().Add(time.Hour), "organisation_id": testOrg, "fleets": []string{testFleet}, "apps": []string{"workload-exec"}},
 	}})
 	code, out, errOut := runIn(t, "rescue", "lan", "list")
-	if code != 0 || !strings.Contains(out, id) || !strings.Contains(out, "fleet:"+testFleet) || !strings.Contains(out, "yes") {
+	if code != 0 || !strings.Contains(out, id) || !strings.Contains(out, "fleet:"+testFleet) || !strings.Contains(out, "workload-exec,workload-files") || !strings.Contains(out, "yes") {
 		t.Fatalf("list: %d %q %q", code, out, errOut)
 	}
 	if code, out, _ := runIn(t, "rescue", "lan", "list", "--local"); code != 0 || !strings.Contains(out, id) || strings.Contains(out, "rl_0000") {

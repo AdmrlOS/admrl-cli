@@ -44,14 +44,26 @@ type RescueLANCredential struct {
 	Scope       RescueLANScope       `json:"scope"`
 }
 
-// RescueLANListed is one entry of GET /v1/cli/rescue/lan/credentials.
+// RescueLANListed is one entry of GET /v1/cli/rescue/lan/credentials: the
+// credential record, with its scope as top-level fields.
 type RescueLANListed struct {
-	ID        string         `json:"id"`
-	ExpiresAt time.Time      `json:"expires_at"`
-	CreatedAt time.Time      `json:"created_at,omitempty"`
-	RevokedAt *time.Time     `json:"revoked_at,omitempty"`
-	Principal string         `json:"principal,omitempty"`
-	Scope     RescueLANScope `json:"scope"`
+	ID             string     `json:"id"`
+	OrganisationID string     `json:"organisation_id"`
+	PrincipalID    string     `json:"principal_id,omitempty"`
+	Staff          bool       `json:"staff,omitempty"`
+	Devices        []string   `json:"devices,omitempty"`
+	Fleets         []string   `json:"fleets,omitempty"`
+	Apps           []string   `json:"apps,omitempty"`
+	Services       []string   `json:"services,omitempty"`
+	IssuedAt       time.Time  `json:"issued_at,omitempty"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	RevokedBy      string     `json:"revoked_by,omitempty"`
+}
+
+// Scope is the listed credential's scope.
+func (r RescueLANListed) Scope() RescueLANScope {
+	return RescueLANScope{OrganisationID: r.OrganisationID, Devices: r.Devices, Fleets: r.Fleets, Apps: r.Apps, Services: r.Services}
 }
 
 const rescueLANPath = "/v1/cli/rescue/lan/credentials"

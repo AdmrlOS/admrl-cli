@@ -227,6 +227,21 @@ func TestUnreachable(t *testing.T) {
 			t.Errorf("%v: unreachable", e)
 		}
 	}
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{&api.Error{Status: 409, Code: "device_unreachable"}, true},
+		{&api.Error{Status: 504, Code: "device_unreachable"}, true},
+		{&api.Error{Status: 409, Code: "ssh_disabled"}, false},
+		{&api.Error{Status: 403, Code: "device_unreachable"}, false},
+		{&api.Error{Status: 504, NoEnvelope: true}, false},
+		{nil, false},
+	} {
+		if got := rescuelan.DeviceUnreachable(c.err); got != c.want {
+			t.Errorf("DeviceUnreachable(%v) = %v", c.err, got)
+		}
+	}
 }
 
 // Probe: silence past the budget and a dead port are unreachable; any
