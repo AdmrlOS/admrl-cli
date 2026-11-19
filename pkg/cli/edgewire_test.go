@@ -46,6 +46,8 @@ type ewFixture struct {
 	forceMode  string // report this mode instead of "workload"
 	// rescueCertForCustomer sends a rescue-root certificate with customer grants.
 	rescueCertForCustomer bool
+	// replyClose makes the web target answer once and close (an HTTP/1.0 server).
+	replyClose atomic.Bool
 }
 
 // setExecScript sets what the fake device does on an exec stream.
@@ -67,8 +69,16 @@ func newEWFixture(t *testing.T) *ewFixture {
 	t.Cleanup(nc.Close)
 
 	// Device-side targets: tcp echo for web, an exec script for exec.
-	echo := listen(t, func(c net.Conn) { _, _ = io.Copy(c, c) })
 	f := &ewFixture{api: d, requests: make(chan map[string]any, 8)}
+	echo := listen(t, func(c net.Conn) {
+		if f.replyClose.Load() { // HTTP/1.0 style: read the request, answer, close
+			b := make([]byte, 64)
+			n, _ := c.Read(b)
+			_, _ = c.Write(append([]byte("re:"), b[:n]...))
+			return
+		}
+		_, _ = io.Copy(c, c)
+	})
 	execL := listen(t, func(c net.Conn) {
 		exectest.Serve(func(st execproto.StartRequest, rw io.ReadWriter) {
 			f.mu.Lock()
@@ -587,5 +597,57 @@ func TestEdgewireOrgFlagWinsForUUIDDevice(t *testing.T) {
 	rs := f.api.requests("POST", "/v1/edgewire/sessions")
 	if len(rs) == 0 || rs[0].Header.Get("X-Organization-ID") != testOrg {
 		t.Fatalf("session org header: %+v", rs)
+	}
+}
+
+// A target that answers and closes (an HTTP/1.0 server) ends the forward
+// cleanly: the response arrives and nothing is reported as an error.
+func TestEdgewireForwardTargetClosesFirst(t *testing.T) {
+	f := newEWFixture(t)
+	f.replyClose.Store(true)
+	pl, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := pl.Addr().String()
+	pl.Close()
+	stderr := &lockedBuf{}
+	e := &Env{stdin: emptyStdin(), stdout: io.Discard, stderr: stderr, now: time.Now}
+	if err := e.needStore(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.ctx = ctx
+	done := make(chan error, 1)
+	go func() { done <- e.edgewireCmd(ctx, []string{"forward", "edge-1", "web", addr}) }()
+	for i := 0; i < 3; i++ {
+		var c net.Conn
+		var err error
+		for j := 0; j < 200; j++ {
+			if c, err = net.Dial("tcp", addr); err == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write([]byte("GET"))
+		_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+		got, err := io.ReadAll(c)
+		if err != nil || string(got) != "re:GET" {
+			t.Fatalf("response %q %v", got, err)
+		}
+		c.Close()
+	}
+	time.Sleep(300 * time.Millisecond) // let the forward goroutines finish
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("forward did not stop")
+	}
+	if s := stderr.String(); strings.Contains(s, "forward:") || strings.Contains(s, "closed") {
+		t.Errorf("clean close reported as an error: %q", s)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -244,14 +245,21 @@ func pipeSDK(ctx context.Context, r *edgewire.Conn, in io.Reader, out io.Writer)
 	})
 	defer stop()
 	sent := make(chan error, 1)
+	var closing atomic.Bool
 	go func() {
 		_, err := io.Copy(r, in)
 		if err == nil {
 			_ = r.CloseWrite()
 		}
+		if closing.Load() {
+			// The receive side finished and closed both ends: this error is
+			// the close itself, not a failure.
+			err = nil
+		}
 		sent <- err
 	}()
 	_, err := io.Copy(out, r)
+	closing.Store(true)
 	_ = r.Close()
 	if c, ok := in.(io.Closer); ok {
 		c.Close()
