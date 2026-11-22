@@ -197,6 +197,18 @@ github.com/pion/turn/v5/internal/client
 github.com/pion/turn/v5/internal/ipnet
 github.com/pion/turn/v5/internal/proto
 github.com/pion/turn/v5/internal/server
+# github.com/qdynamicsco/admrl-core v0.1.4
+## explicit; go 1.24.6
+github.com/qdynamicsco/admrl-core/api/container
+github.com/qdynamicsco/admrl-core/api/desired
+github.com/qdynamicsco/admrl-core/api/device
+github.com/qdynamicsco/admrl-core/api/imagesig
+github.com/qdynamicsco/admrl-core/api/mediaindex
+github.com/qdynamicsco/admrl-core/api/network
+github.com/qdynamicsco/admrl-core/api/standalone
+# github.com/qdynamicsco/admrl-core/compose v0.1.4
+## explicit; go 1.24.6
+github.com/qdynamicsco/admrl-core/compose
 # github.com/spf13/cobra v1.10.2
 ## explicit; go 1.15
 github.com/spf13/cobra
@@ -212,6 +224,9 @@ github.com/x448/float16
 # go.yaml.in/yaml/v2 v2.4.4
 ## explicit; go 1.15
 go.yaml.in/yaml/v2
+# go.yaml.in/yaml/v3 v3.0.5
+## explicit; go 1.16
+go.yaml.in/yaml/v3
 # golang.org/x/crypto v0.57.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/bcrypt

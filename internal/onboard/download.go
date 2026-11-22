@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"hash"
@@ -154,6 +155,37 @@ func attemptAfterProgress(attempt int, n int64) int {
 	return attempt
 }
 
+// StatusError is a download answered with an unusable HTTP status. Its
+// message is the historical one; callers that know more (the link's expiry,
+// the release it belongs to) classify it with errors.As.
+type StatusError struct {
+	Status  int
+	Refused bool // 403, 404 or 410: expired link, or the object is gone
+	// StoreCode is the <Code> of an S3/R2 XML error body (NoSuchKey,
+	// AccessDenied, ...); empty when the body was not one.
+	StoreCode string
+}
+
+func (e *StatusError) Error() string {
+	if e.Refused {
+		return fmt.Sprintf("download refused (HTTP %d): the download link may have expired; run the command again", e.Status)
+	}
+	return fmt.Sprintf("download: HTTP %d", e.Status)
+}
+
+// storeErrorCode reads the <Code> of an S3-style XML error body.
+func storeErrorCode(r io.Reader) string {
+	b, _ := io.ReadAll(io.LimitReader(r, 4096))
+	var x struct {
+		XMLName xml.Name `xml:"Error"`
+		Code    string   `xml:"Code"`
+	}
+	if xml.Unmarshal(b, &x) != nil {
+		return ""
+	}
+	return strings.TrimSpace(x.Code)
+}
+
 type permanentError struct{ err error }
 
 func (p permanentError) Error() string { return p.err.Error() }
@@ -189,9 +221,9 @@ func fetchOnce(ctx context.Context, hc *http.Client, url string, size, have int6
 		h.Reset()
 		return 0, true, errors.New("download: the server refused the resume range")
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-		return 0, false, permanentError{fmt.Errorf("download refused (HTTP %d): the download link may have expired; run the command again", resp.StatusCode)}
+		return 0, false, permanentError{&StatusError{Status: resp.StatusCode, Refused: true, StoreCode: storeErrorCode(resp.Body)}}
 	default:
-		return 0, false, fmt.Errorf("download: HTTP %d", resp.StatusCode)
+		return 0, false, &StatusError{Status: resp.StatusCode}
 	}
 	buf := make([]byte, 1<<20)
 	off := have

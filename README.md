@@ -61,6 +61,7 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl device exit <device> --image URL --sha256 HEX [--size BYTES] [--yes]`<br>`admrl device exit <device> --confirm\|--abort\|--retry\|--status` | **Early access.** Leave Admiral: write your own disk image over the **whole disk**. The workload stops at the exit reboot and workload-volume data is lost. Prints the preflight, follows staging (polls every 2 s), asks you to type the device name before the write (`--yes` skips it), and follows the write. Abort before the write returns the device to AdmiralOS (when the device reports `abort_requires_reformat`, aborting after staging reformats the workload volume; arm, `--status` and `--abort` print a warning); a write failure needs a USB reflash. Ctrl-C detaches (exit 130) and never aborts; `--status` exits 0, failures exit 1 (3 when the exit is in the wrong state for the request) |
 | `admrl version` | print the version, commit, build date, Go version and platform (`admrl --version` prints one line) |
 | `admrl onboard [--token aot_...] [--api URL] [--disk DEV] [--stage DEV] [--handoff kexec\|bootnext] [--no-capture] [--yes] [--dry-run]` | **Linux, as root, on the machine itself; no `admrl login`.** Replace this machine's OS with Admiral using a one-time onboard token from the dashboard (`--token` or `ADMRL_ONBOARD_TOKEN`; API from `--api`, `ADMRL_API_URL`, `ADMRL_API`). Checks the machine first (UEFI, Secure Boot off, a fixed whole disk of at least 16 GiB, memory for the installer plus 512 MiB, free space, ext4/xfs directly on a partition of the target disk, kexec or an ESP for BootNext; nothing is written if a check fails), starts the session, waits for the profile's installer build, shows what is erased and asks you to type the disk name (`--yes` skips it). The installer is downloaded (resumable) to `/var/lib/admrl-onboard`, or raw onto a spare disk with `--stage`, verified by reading every extent back through the whole-disk device, listed in `onboard.map`, and started with kexec or a one-shot UEFI BootNext. The installer erases the disk only after it has verified its files in RAM; any earlier failure restarts the current system. `--dry-run` stops before the first write. On other systems it exits 2 |
+| `admrl build [-f admiral.yaml] [--board ID] [--compose FILE] [--format iso\|img] [-o FILE]`<br>`admrl build --check`<br>`admrl build boards` | **No `admrl login`.** Build installer or disk media from a docker compose file plus `admiral.yaml`; the device runs the compose services from images on the media and can be claimed later. `--check` translates only. See "Building media from a compose file" |
 
 ### Help, completion and colour
 
@@ -273,6 +274,85 @@ keys, `role` `root` or `issuer` (absent = issuer), that replaces the embedded
 production file entirely). Production roots and the bounded legacy issuer keys
 are embedded; normal users do not need an override file. An empty or invalid
 override fails closed rather than falling back to the embedded file.
+
+## Building media from a compose file
+
+`admrl build` turns a docker compose file into installer (ISO) or disk (IMG)
+media, without signing in. The media boots or installs Admiral, starts the
+compose services from images stored on the media (no network needed for that),
+and shows a pairing key on the console; claim the device in the dashboard with
+it later.
+
+```sh
+admrl build boards                     # boards and formats you can build
+admrl build --check                    # translate only: warnings and errors, nothing written
+admrl build                            # reads ./admiral.yaml and the compose file
+admrl build --board x86 --compose docker-compose.yml --format iso -o plant.iso
+```
+
+The compose file is translated exactly as the dashboard's compose import does
+(same warnings and errors). `include`, `extends`, `.env`, `env_file` and
+relative file binds are read from disk first. Anything compose cannot express
+goes in `x-admrl` in the compose file, so the same file still imports into the
+cloud unchanged. The rest goes in `admiral.yaml` (flags override it):
+
+```yaml
+board: x86                    # required; an id from `admrl build boards`
+compose: docker-compose.yml   # default: compose.yaml, compose.yml, docker-compose.yaml,
+                              #   docker-compose.yml, next to admiral.yaml
+format: iso                   # default: the board's first format
+network:                      # the device's network configuration, dashboard keys
+  clientNetworks: [{ssid: plant, psk: ...}]
+telemetry: on                 # off: no metrics or logs (see below)
+install:                      # all default false
+  requireDiskEncryption: false
+  requireTPM: false
+```
+
+Unknown keys are errors that name the key. There are no name, fleet,
+organisation or token fields: a standalone device has none until it is claimed.
+
+How it builds:
+
+- The base media and agent are the current general release of the board, from
+  the public media index. Both release manifests are checked against Admiral's
+  release signing keys built into `admrl`, then the downloaded files against the
+  sha256 and size in them; anything else is refused. Downloads resume and are
+  kept in `<user cache dir>/admrl/media/<sha256>` for the next build.
+- The image tools run in a container (`ghcr.io/admrlos/shipwright`, pinned per
+  `admrl` release) with Docker, or Podman when `docker` is not installed: no
+  privileges, all capabilities dropped, read-only root, work on a tmpfs. The
+  container pulls the compose images for the board's architecture.
+- Registry credentials: for exactly the registries the compose file names,
+  `admrl` reads what `docker login` stored (`~/.docker/config.json`, credential
+  helpers, and Podman's `auth.json`) and passes them to the container on its
+  standard input. Nothing is mounted from `~/.docker` or written to disk. For a
+  private registry, run `docker login <registry>` first.
+- The output is `admiral-<board>-<compose name>.<format>` beside the compose
+  file (mode 0644), or `-o FILE`. Progress goes to stderr, the path to stdout.
+  Ctrl-C stops the container and exits 130.
+
+What the device sends before it is claimed (the build prints one line per tier):
+
+| Tier | Carries | Default |
+|---|---|---|
+| telemetry | metrics, logs (kernel, agent, workload), custom workload metrics | on; `telemetry: off` stops it |
+| usage | lifecycle events, hardware and OS specifications (serial numbers, MAC and IP addresses, hostname), device state (agent and OS version, board, workload status, image references) | on |
+
+Registration, the pairing key and fetching its desired state are not telemetry:
+without them the device cannot be claimed. Once a device is claimed it sends
+both tiers like every other device.
+
+Needs a claimed device: secret files (a compose file with `secrets:` is refused;
+upload them after the claim), `install.requireSecureBoot`,
+`enrollSecureBootKeys` and `requireRecoveryKeyEscrow` (refused in
+`admiral.yaml`), OS and agent updates, rollouts, alerting, remote shell, exec and
+dev sessions, and the device appearing in dashboard lists. Boards that need a
+board image (the Jetson family) are listed with `standalone: no`; build their
+media in the dashboard.
+
+Exit codes: 0 ok, 1 error (compose errors, a failed download or verification,
+a failed build), 2 usage or `admiral.yaml` mistake, 130 interrupted.
 
 ## Sparse device overrides
 

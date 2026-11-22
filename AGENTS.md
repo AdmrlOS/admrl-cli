@@ -14,6 +14,8 @@ The customer command-line tool `admrl` for the Admiral control plane, module `gi
 | `github.com/AdmrlOS/admrl-core` | copied, not imported | `api/devsync` copied byte-identical except the package clause; onboard kit and progress JSON reimplemented with identical tags | `internal/devsync/wire` (`README.md`, `drift_test.go`), `internal/onboard/kit.go`, `internal/documents/progress.go` |
 | EdgeWire trust | embedded, overridable | trust file `[{kid, scope, role?, ed25519, mldsa65, not_after?}]`; `ADMRL_EDGEWIRE_TRUST` replaces it entirely, empty or invalid fails closed | `pkg/ewtrust` (`trust.json`, sha256 pinned in `trust_test.go`) |
 | Login store | CLI writes, SDK reads | `credentials.json`, mode 0600, in `ADMRL_CONFIG_DIR` or `<user config dir>/admrl`; lock file for concurrent sign-in (Unix) | `pkg/credentials` |
+| Admiral control plane, public media index | CLI calls out, no login | `GET /v1/public/media?board=&format=` and `/v1/public/media/boards` (admrl-core `api/mediaindex`); the index is verified against embedded release keys (production `gh-prod-v1`; staging keys when `--api`/`ADMRL_API(_URL)` names a non-production host) | `internal/build/trust.go`, `pkg/cli/build.go` |
+| Shipwright tools image (`admrl build`) | CLI runs it with the local container engine | `shipwright assemble`: admrl-core `api/standalone` `BuildSpec` (IN/build.json), `RegistryAuth` (stdin), `Progress` (stderr JSON lines) | `internal/build/runner.go` (`ToolsImage`, pinned by digest), `registry.go`, `workdir.go` |
 | Programs embedding the command tree | call in | `cli.Run(args, stdin, stdout, stderr, cli.Config)`; extension points `Config.Name`, `ConfigDir`, `APIURL`, `EdgeWireTrust`, `Extend(*Env, root)`, `ExecSession(cmd) *ExecSession`, `DumpQuery(cmd, q)`, `Interactive`, `OpenURL`; `api.Client.Do`; `sshproxy.Options.Application` (required) | `pkg/cli/cli.go`, `pkg/cli/exec.go`, `pkg/api`, `pkg/sshproxy`; guarded by `TestExtensionPoints` in `pkg/cli/config_test.go` |
 
 ## Layout
@@ -27,6 +29,7 @@ The customer command-line tool `admrl` for the Admiral control plane, module `gi
 | `pkg/api` | REST client; `pkg/login` device authorization; `pkg/credentials` store and locks |
 | `pkg/ewtrust`, `pkg/sshproxy`, `pkg/ui`, `pkg/version` | trust file, remote session transport, colour, build info (`-ldflags -X`) |
 | `internal/onboard` | onboard preflight, download, staging, handoff, capture; fakes in `onboardtest` |
+| `internal/build` | `admrl build`: `admiral.yaml` parsing (strict), media index trust, registry credential pass-through, tools container runner, media cache, work dir |
 | `internal/devsync`, `internal/execclient`, `internal/execproto`, `internal/documents` | dev sync engine and daemon, exec client and codec, resource documents |
 | `internal/gitignore` | copied go-git matcher (Apache-2.0, see `THIRD_PARTY.md`) |
 | `docs/edgewire.md` | EdgeWire integration notes |
@@ -43,6 +46,8 @@ Environment the CLI reads (from `README.md` and the code):
 | `ADMRL_NO_AUTO_LOGIN=1` | disables the inline sign-in (as `--no-login`) |
 | `ADMRL_EDGEWIRE_TRUST` | development trust file; hidden from customer help |
 | `ADMRL_ONBOARD_TOKEN` | onboard token (as `--token`) |
+| `ADMRL_BUILD_IMAGE` | replaces the pinned `admrl build` tools image; development only, not in help |
+| `ADMRL_BUILD_USAGE=off` | turns off the usage telemetry tier baked into `admrl build` media; deliberately undocumented (not in help, README or docs) |
 | `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | colour decision |
 
 ## Build, test, verify
@@ -73,6 +78,7 @@ Gated tests: `ADMRL_TEST_BINARY=<path>` runs `installed_binary_test.go` against 
 - `internal/devsync/wire` is a copy: change admrl-core and re-copy, never edit it here.
 - Changing anything exported from `pkg/` can break programs that embed the tree; keep exported signatures stable and say so in the change.
 - Customer-facing APIs stay small: one call that returns a connection, with the plumbing inside the library.
+- `admrl build`: `ToolsImage` is always a digest reference (a test refuses a tag), bumped per CLI release to the Shipwright CI digest. Never trust an unsigned or wrong-key media index; the embedded production key list must match production `RELEASE_SIGNING_KEYS`. A failed media download says "expired" only when the signed link's expiry has passed; a 403/404 before that is "unavailable".
 
 ## Conventions
 

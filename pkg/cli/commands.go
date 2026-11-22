@@ -77,7 +77,7 @@ func (e *Env) newRoot() *cobra.Command {
 	}
 	add(grpSession, e.loginCmd(), e.whoamiCmd(), e.logoutCmd(), e.useOrgCmd())
 	add(grpDevices, e.getCmd(), e.editCmd(), e.applyCmd(), e.diffCmd(), e.moveCmd(), e.overrideCmd(),
-		e.watchCmd(), e.diagnoseCmd(), e.dumpCmd(), e.stateCmd(), e.probeCmd(), e.rollbackCmd2(), e.deviceCmd(), e.onboardCmd(),
+		e.watchCmd(), e.diagnoseCmd(), e.dumpCmd(), e.stateCmd(), e.probeCmd(), e.rollbackCmd2(), e.deviceCmd(), e.onboardCmd(), e.buildCmd(),
 		e.duplicateGroup("fleets", "fleet"), e.duplicateGroup("configurations", "configuration"))
 	add(grpRollout, e.rolloutCmd())
 	add(grpAccess, e.shellCmd(), e.execCmdTree(), e.cpCmd2(), e.devGroup(), e.edgewireGroup(), e.rescueGroup())
