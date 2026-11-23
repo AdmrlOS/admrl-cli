@@ -21,9 +21,9 @@ import (
 // release. It must be `ghcr.io/admrlos/shipwright@sha256:<digest>` in a
 // release; ADMRL_BUILD_IMAGE replaces it for development.
 //
-// Currently Shipwright commit e117cdc (CI run 45032959772, branch
+// Currently Shipwright commit eec85e0 (CI run 45121382461, branch
 // feat-loop-free); the tag before the digest is only a label.
-const ToolsImage = "ghcr.io/admrlos/shipwright:feat-loop-free-e117cdc@sha256:ae82931d6e0c571b1e3524f79440e904fc22aa05d63357b1b699ce18635aa5e0"
+const ToolsImage = "ghcr.io/admrlos/shipwright:feat-loop-free-eec85e0@sha256:c6916e62359ebc4218d0ee07c7a8199130b58243709307353153b022ddcbe383"
 
 // ImageEnv overrides ToolsImage (development only; not in help).
 const ImageEnv = "ADMRL_BUILD_IMAGE"
@@ -89,6 +89,29 @@ func RunArgs(name, image, inDir, outDir string, tmpfs int64) []string {
 	}
 }
 
+// CheckArgs is the engine's argument list (after the binary) for `shipwright
+// board-check`: no network, read-only root, an unprivileged user (the
+// validator refuses root) and the one IN directory mounted read-only.
+func CheckArgs(name, image, inDir, sdkSHA, top, base string, modules []string) []string {
+	a := []string{
+		"run", "--rm", "--name", name,
+		"--network", "none",
+		"--cap-drop", "ALL",
+		"--read-only",
+		"--security-opt", "no-new-privileges",
+		"--user", "10001:10001",
+		"--tmpfs", "/tmp:rw,exec,size=1g",
+		"-v", inDir + ":/in:ro",
+		image,
+		"board-check", "--sdk", "/in/sdk.tar.gz", "--sdk-sha", sdkSHA, "--src", "/in/src", "--top", top, "--base", base,
+		"--reference", "/in/ref.dtb",
+	}
+	if len(modules) > 0 {
+		a = append(a, "--extra-modules", strings.Join(modules, " "))
+	}
+	return a
+}
+
 // Runner runs the tools container: argv[0] is the engine binary. stdin is
 // the registry auth JSON; every stderr line goes to line. It returns the
 // process exit status (-1 when it could not be started).
@@ -101,6 +124,9 @@ type Runner interface {
 type ExecRunner struct {
 	// Kill stops the container (engine kill <name>); nil means none.
 	Kill func()
+	// Stdout receives the container's stdout (nil: discarded). `board-check`
+	// prints its JSON report there.
+	Stdout io.Writer
 }
 
 // Run implements Runner.
@@ -109,6 +135,9 @@ func (r ExecRunner) Run(ctx context.Context, argv []string, stdin []byte, line f
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(string(stdin))
 	cmd.Stdout = io.Discard
+	if r.Stdout != nil {
+		cmd.Stdout = r.Stdout
+	}
 	pr, pw := io.Pipe()
 	cmd.Stderr = pw
 	if err := cmd.Start(); err != nil {

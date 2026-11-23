@@ -92,6 +92,16 @@ type LANConfig struct {
 	// an internal LAN application is enabled independently of the
 	// organisation's customer LAN setting. It needs at least one handler.
 	CustomerOff bool
+	// CertLess runs the listener (and, with Advertise, the responder) for
+	// ALPNHandlers only, without a device certificate: an internal LAN
+	// application that authenticates the device by its own means (local
+	// mode). It needs CustomerOff, at least one handler and no Cert; the
+	// customer ALPN is never offered and N(C) is never answered.
+	CertLess bool
+	// ExtraNames are fully qualified ".local." names the responder answers
+	// beside N(Cert) while Advertise is set (at most 8), with the same
+	// rules: A/AAAA only, unicast replies, the same rate limits.
+	ExtraNames []string
 	// OnLANBinding receives each LAN session's signed binding before its
 	// observer is created, so the agent spools it ahead of the session's
 	// first usage record (spec/lan.md 7.2). It must not block.
@@ -200,6 +210,12 @@ func normalizeLAN(c LANConfig) (LANConfig, error) {
 	}
 	if c.CustomerOff && len(c.ALPNHandlers) == 0 {
 		return c, errors.New("device: LAN with the customer ALPN off needs another handler")
+	}
+	if c.CertLess && (!c.CustomerOff || len(c.Cert.Body) > 0) {
+		return c, errors.New("device: certificate-less LAN needs CustomerOff and no certificate")
+	}
+	if len(c.ExtraNames) > discovery.MaxExtraNames {
+		return c, errors.New("device: too many extra responder names")
 	}
 	return c, nil
 }
@@ -341,6 +357,8 @@ func (s *Server) LANStatus() LANStatus {
 	if l.cert != nil {
 		st.CertEXP = l.cert.EXP
 		st.Advertising = l.cfg.Advertise && l.responder != nil && l.advErr == nil
+	} else if l.cfg.CertLess && len(l.cfg.ExtraNames) > 0 {
+		st.Advertising = l.cfg.Advertise && l.responder != nil && l.advErr == nil
 	}
 	if l.advErr != nil {
 		st.AdvertiseError = l.advErr.Error()
@@ -396,6 +414,8 @@ func (l *lanServer) apply(c LANConfig, replace bool) error {
 	var certErr error
 	cert, icEXP, err := l.verifyCert(c)
 	switch {
+	case len(c.Cert.Body) == 0 && c.CertLess:
+		l.setCert(nil, "")
 	case len(c.Cert.Body) == 0:
 		l.setCert(nil, "no_cert")
 	case err != nil:
@@ -407,19 +427,23 @@ func (l *lanServer) apply(c LANConfig, replace bool) error {
 	}
 	var stale []*session.LANListener
 	var bindErr error
-	if l.cert == nil {
+	serving := l.cert != nil || c.CertLess
+	if !serving {
 		stale = l.closeListenersLocked(nil)
 	} else {
 		stale, bindErr = l.syncListenersLocked()
 	}
 	r := l.responder
-	if r == nil && l.cert != nil && c.Advertise {
+	if r == nil && serving && c.Advertise {
 		r = discovery.NewResponder(discovery.ResponderOptions{Filter: c.Interfaces, IncludeLoopback: c.IncludeLoopback})
 		l.responder = r
 	}
 	advertise := l.cert
+	var extra []string
 	if !c.Advertise {
 		advertise = nil
+	} else if serving {
+		extra = c.ExtraNames
 	}
 	orgChanged := old != nil && l.cert != nil && old.Org != l.cert.Org
 	var ending []*lanSession
@@ -434,7 +458,7 @@ func (l *lanServer) apply(c LANConfig, replace bool) error {
 		_ = x.Close()
 	}
 	if r != nil {
-		aerr := r.Update(advertise)
+		aerr := r.Update(advertise, extra...)
 		l.mu.Lock()
 		l.advErr = aerr
 		l.mu.Unlock()

@@ -35,6 +35,9 @@ func servicesOf(state map[string]any) []serviceInfo {
 // returns nil: the list only improves an error that is already being
 // reported.
 func (e *Env) deviceServices(ctx context.Context, df *docFlags, deviceArg string) []serviceInfo {
+	if e.localFor(deviceArg) != nil {
+		return nil // a local device: no cloud lookup, no sign-in
+	}
 	c, err := e.execAPIClient(ctx, df, deviceArg)
 	if err != nil {
 		return nil

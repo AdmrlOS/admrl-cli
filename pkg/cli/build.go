@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,21 +40,26 @@ import (
 
 // buildDeps are the seams of the build; tests replace them.
 type buildDeps struct {
-	lookPath  func(string) (string, error)
-	runner    func(engine build.Engine, container string) build.Runner
-	auth      func() build.AuthSources
-	cacheDir  func() (string, error)
-	http      *http.Client // index and downloads; nil = default
-	keys      func(apiBase string) map[string]ed25519.PublicKey
-	now       func() time.Time
-	usageEnv  string
-	imageFunc func() string
+	lookPath func(string) (string, error)
+	runner   func(engine build.Engine, container string) build.Runner
+	// checkRunner runs `board check`'s container; out receives its stdout.
+	checkRunner func(engine build.Engine, container string, out io.Writer) build.Runner
+	auth        func() build.AuthSources
+	cacheDir    func() (string, error)
+	http        *http.Client // index and downloads; nil = default
+	keys        func(apiBase string) map[string]ed25519.PublicKey
+	now         func() time.Time
+	usageEnv    string
+	imageFunc   func() string
 }
 
 var defaultBuildDeps = buildDeps{
 	lookPath: exec.LookPath,
 	runner: func(engine build.Engine, name string) build.Runner {
 		return build.ExecRunner{Kill: build.KillContainer(engine, name)}
+	},
+	checkRunner: func(engine build.Engine, name string, out io.Writer) build.Runner {
+		return build.ExecRunner{Kill: build.KillContainer(engine, name), Stdout: out}
 	},
 	auth:      build.DefaultAuthSources,
 	cacheDir:  build.DefaultCacheDir,
@@ -105,9 +111,21 @@ when -f is not given) holds the rest:
   install:
     requireDiskEncryption: false
     requireTPM: false
+  lan: true                     # false: no local mode (the device cannot be reached from here)
+  devices: [192.168.1.40]       # optional addresses of the devices; default: found with mDNS
+  root: lr_0123456789abcdef     # written by the first build; the build's key id
+  board:                        # instead of 'board: x86': a custom device tree (Jetson-class IMG)
+    base: nvidia-orin-nx-16gb-devkit
+    dts: ./carrier.dts          # a file in this folder, or inline text with 'dts: |'
+    modules: []                 # optional extra kernel modules
 
 Unknown keys are errors. Flags override the file. Secret files, Secure Boot key enrolment,
 recovery key escrow, updates, rollouts and remote access need a claimed device.
+
+Local mode: the media carry the public half of a build key made on this machine on the first
+build (stored in the config directory, never in this folder). 'admrl local trust' then finds the
+device on your network, and shell, exec, cp, dev, 'state device' and 'local apply' work on it
+by name with no account. Claiming the device ends this.
 
 The image tools run in a container: Docker, or Podman when docker is not installed. The
 base media and agent are downloaded once to your cache directory and checked against
@@ -476,7 +494,7 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	switch {
 	case board == nil:
 		return fmt.Errorf("no released media for board %q; run '%s build boards' for the list", in.cfg.Board, e.name())
-	case !board.Standalone:
+	case !board.Standalone && in.cfg.DTS == "": // board.dts builds bring their own board
 		note := board.Note
 		if note == "" {
 			note = "it cannot be built standalone yet"
@@ -498,6 +516,7 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	if err := build.VerifyIndex(&idx, board.ID, format, d.keys(base), d.now()); err != nil {
 		return err
 	}
+
 	desired.StampRequires(in.set)
 	if len(idx.Features) == 0 {
 		if debugOn() {
@@ -526,6 +545,22 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	}
 	if !buildOutputName.MatchString(spec.Output) {
 		spec.Output = fmt.Sprintf("admiral-%s-%s.%s", board.ID, in.name, format)
+	}
+	var boardFiles *boardFilesOut
+	if format == mediaindex.FormatIMG {
+		if boardFiles, err = e.buildBoardFiles(ctx, f, d, c, in, &idx); err != nil {
+			return err
+		}
+		if boardFiles != nil {
+			spec.BoardFiles = boardFiles.spec
+		}
+	} else if in.cfg.DTS != "" {
+		return usageErr("board.dts builds need --format img (an ISO installs a stock board)")
+	}
+	if in.cfg.LocalOn() {
+		if spec.LocalRoot, err = e.buildRoot(in.cfg, f.file); err != nil {
+			return err
+		}
 	}
 	if err := spec.Validate(); err != nil {
 		return fmt.Errorf("internal: %w", err)
@@ -559,6 +594,13 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	}
 	if err := build.LinkOrCopy(agentFile, filepath.Join(inDir, spec.Agent.Name)); err != nil {
 		return err
+	}
+	if boardFiles != nil {
+		for name, src := range boardFiles.files {
+			if err := build.LinkOrCopy(src, filepath.Join(inDir, name)); err != nil {
+				return err
+			}
+		}
 	}
 	specJSON, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
@@ -615,6 +657,12 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	_ = os.Chmod(outPath, 0o644) // #nosec G302 -- media is meant to be shared and flashed
 	fmt.Fprintln(e.stdout, outPath)
 	e.telemetryLines(in.cfg.TelemetryOn(), usageOn)
+	if spec.BoardFiles != nil {
+		fmt.Fprintf(e.stderr, "Write this image with the nvidia-flash-tools host installer (board family %s); it takes the board from the image.\n", in.cfg.Board)
+	}
+	if spec.LocalRoot != nil {
+		fmt.Fprintf(e.stderr, "local: once the device is on your network, run '%s local trust' in this folder to reach it.\n", e.name())
+	}
 	return nil
 }
 
@@ -656,9 +704,13 @@ func deviceEndpoints(base, pair string) (*standalone.Endpoints, error) {
 
 // makeSeed is the seed of the media (api/desired Seed).
 func makeSeed(in *buildIn, board string, usageOn bool) desired.Seed {
+	// The device console shows the set's configuration name; without it
+	// the dashboard reads "Starting".
+	set := *in.set
+	set.ConfigurationName = in.name
 	s := desired.Seed{
 		Version: desired.SeedVersion,
-		Bundle:  desired.Bundle{Source: desired.SourceSeed, Services: in.set},
+		Bundle:  desired.Bundle{Source: desired.SourceSeed, Services: &set},
 		Compose: string(in.resolved),
 		Network: in.cfg.Network,
 		Build:   &desired.SeedBuild{Tool: "admrl build", ToolVersion: version.Version, Board: board, ComposeName: in.name},

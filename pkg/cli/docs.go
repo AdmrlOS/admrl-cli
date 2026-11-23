@@ -318,6 +318,9 @@ func (e *Env) get(ctx context.Context, df *docFlags, selectors []string, plural 
 	case df.version < 0:
 		return usageErr("--version wants a positive version number")
 	}
+	if t := e.localFor(argOr(pos)); plural == "devices" && len(pos) == 1 && t != nil && df.output != "wide" {
+		return e.localView(ctx, t, df.output, true)
+	}
 	c, err := e.docClient(df)
 	if err != nil {
 		return err
@@ -1119,6 +1122,9 @@ func topIssue(v any) string {
 }
 
 func (e *Env) state(ctx context.Context, df *docFlags, live bool, dev string) error {
+	if t := e.localFor(dev); t != nil { // a saved local device: no account
+		return e.localView(ctx, t, df.output, false)
+	}
 	c, err := e.docClient(df)
 	if err != nil {
 		return err

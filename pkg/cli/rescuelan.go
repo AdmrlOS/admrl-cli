@@ -120,6 +120,20 @@ func deviceArgID(arg string) string {
 }
 
 func (e *Env) openRescue(ctx context.Context, r RescueOpen) (*Rescue, error) {
+	// A device saved by 'admrl local trust' goes over the local network
+	// (a file read; no other target touches the LAN).
+	if t := e.localFor(r.Device); t != nil {
+		rs, err := e.openLocal(ctx, t, r)
+		if errors.Is(err, errLocalClaimed) {
+			fmt.Fprintf(e.stderr, "%s: %s; using the cloud\n", e.name(), claimedMsg(t.dev.Name))
+			return e.openCloud(ctx, r)
+		}
+		return rs, err
+	}
+	return e.openCloud(ctx, r)
+}
+
+func (e *Env) openCloud(ctx context.Context, r RescueOpen) (*Rescue, error) {
 	mode, err := rescuelan.ParseMode(r.LAN.Mode)
 	if err != nil {
 		return nil, usageErr("%v", err)

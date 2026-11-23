@@ -64,11 +64,11 @@ func TestParseConfigDefaults(t *testing.T) {
 
 func TestParseConfigStrict(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"boards: x86\n", `line 1: unknown key "boards" (allowed: board, compose, format, network, telemetry, install)`},
+		{"boards: x86\n", `line 1: unknown key "boards" (allowed: board, compose, format, network, telemetry, install, root, devices, lan)`},
 		{"board: x86\nfleet: f\n", `unknown key "fleet"`},
 		{"org: o\n", "no organisation until it is claimed"},
 		{"token: t\n", "carry no token"},
-		{"lan: false\n", `unknown key "lan"`},
+		{"wifi: on\n", `unknown key "wifi"`},
 		{"install:\n  requireTPM: true\n  wipe: true\n", `unknown key "install.wipe" (allowed: requireDiskEncryption, requireTPM)`},
 		{"install:\n  requireSecureBoot: true\n", "install.requireSecureBoot needs an organisation"},
 		{"install:\n  enrollSecureBootKeys: true\n", "install.enrollSecureBootKeys needs an organisation"},

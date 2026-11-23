@@ -141,7 +141,7 @@ func VerifyIndex(x *mediaindex.Index, board, format string, keys map[string]ed25
 	if x.Board != board || x.Format != format {
 		return untrusted("asked for %s %s, got %s %s", board, format, x.Board, x.Format)
 	}
-	if x.BoardRequired {
+	if x.BoardRequired && len(x.BoardArtifact) == 0 {
 		return untrusted("board %s needs a board image; standalone builds cannot include one yet", board)
 	}
 	sys, err := verifySigned("system", x.System, keys)
@@ -157,7 +157,7 @@ func VerifyIndex(x *mediaindex.Index, board, format string, keys map[string]ed25
 		return untrusted("the system release is version %s, the index says %s", sys.Version, x.SystemVersion)
 	case sys.Target != "" && sys.Target != x.Target:
 		return untrusted("the system release is for target %s, the index says %s", sys.Target, x.Target)
-	case len(sys.BoardFile) > 0 && string(sys.BoardFile) != "null":
+	case len(sys.BoardFile) > 0 && string(sys.BoardFile) != "null" && len(x.BoardArtifact) == 0:
 		return untrusted("the system release needs a board image")
 	}
 	m, ok := sys.Media[format]

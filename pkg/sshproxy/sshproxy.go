@@ -125,7 +125,7 @@ type Session struct {
 	nc        *nats.Conn
 	jwt       atomic.Value
 	mu        sync.Mutex
-	rescue    *rescue.Session
+	rescue    Stream
 	cancel    context.CancelFunc
 	done      chan struct{}
 	closeOnce sync.Once
@@ -133,15 +133,24 @@ type Session struct {
 	lan *lanDialer
 }
 
+// Stream is an established session to a device that opens streams: a rescue
+// session (*rescue.Session), or a local mode session (the cli package wraps
+// one with its stream target).
+type Stream interface {
+	OpenStream(ctx context.Context) (io.ReadWriteCloser, error)
+	Done() <-chan struct{}
+	Close() error
+}
+
 // lanDialer hands out the first LAN session, then dials new ones (after a
 // link loss in a developer session).
 type lanDialer struct {
 	mu     sync.Mutex
-	first  *rescue.Session
-	redial func(ctx context.Context) (*rescue.Session, error)
+	first  Stream
+	redial func(ctx context.Context) (Stream, error)
 }
 
-func (d *lanDialer) next(ctx context.Context) (*rescue.Session, error) {
+func (d *lanDialer) next(ctx context.Context) (Stream, error) {
 	d.mu.Lock()
 	c := d.first
 	d.first = nil
@@ -161,9 +170,22 @@ func (d *lanDialer) next(ctx context.Context) (*rescue.Session, error) {
 // when the first has ended. A LAN session has no grant, no renewal and no
 // backend session: Credential carries the device and organisation only.
 func OpenLAN(first *rescue.Session, redial func(ctx context.Context) (*rescue.Session, error), deviceID, org string, opts Options) *Session {
+	return OpenStreams(first, func(ctx context.Context) (Stream, error) {
+		s, err := redial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}, deviceID, org, "", opts)
+}
+
+// OpenStreams is OpenLAN for any Stream (local mode sessions). sessionID is
+// the id a developer session started on it carries (a rescue LAN session
+// has none).
+func OpenStreams(first Stream, redial func(ctx context.Context) (Stream, error), deviceID, org, sessionID string, opts Options) *Session {
 	opts.defaults()
 	opts.DeviceID = deviceID
-	return &Session{opts: opts, cred: &api.SSHSession{DeviceID: deviceID, Org: org}, lan: &lanDialer{first: first, redial: redial}}
+	return &Session{opts: opts, cred: &api.SSHSession{DeviceID: deviceID, Org: org, SessionID: sessionID}, lan: &lanDialer{first: first, redial: redial}}
 }
 
 // LAN reports whether the session runs over the local network.
@@ -336,7 +358,7 @@ func (s *Session) runEdgeWire(ctx context.Context, fn StreamFunc) error {
 // grant is renewed in the background until Close. ctx given to Connect must
 // live as long as the connection.
 type Conn struct {
-	c    *rescue.Session
+	c    Stream
 	stop func()
 }
 
@@ -363,7 +385,7 @@ func (s *Session) Connect(ctx context.Context) (*Conn, error) {
 }
 
 // connect dials and starts grant renewal. stop ends renewal and the dial.
-func (s *Session) connect(ctx context.Context) (*rescue.Session, func(), error) {
+func (s *Session) connect(ctx context.Context) (Stream, func(), error) {
 	o := &s.opts
 	if s.lan != nil {
 		c, err := s.lan.next(ctx)

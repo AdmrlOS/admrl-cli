@@ -17,6 +17,7 @@
 package standalone
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -24,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/qdynamicsco/admrl-core/api/desired"
+	"github.com/qdynamicsco/admrl-core/api/localmode"
 )
 
 // SpecVersion is BuildSpec.Version.
@@ -59,8 +61,27 @@ type BuildSpec struct {
 	// (dev and staging only; production media carries none).
 	Endpoints *Endpoints `json:"endpoints,omitempty"`
 
+	// LocalRoot, when set, is written as localmode.RootFileName next to
+	// seed.json (local mode, Addendum C/D). Standalone builds always set it
+	// unless admiral.yaml says lan: false.
+	LocalRoot *localmode.Root `json:"local_root,omitempty"`
+
+	// Board, when set, is the signed board artifact the IMG carries: the
+	// assembler writes board.dtb (and board.dtb.sig) into both boot slots
+	// and board.json on DATA, exactly as a dashboard build does. Files are
+	// in /in, verified by sha256. Never set for an ISO.
+	BoardFiles *BoardFiles `json:"board_files,omitempty"`
+
 	// Output is the file name to write in /out.
 	Output string `json:"output"`
+}
+
+// BoardFiles is the board of an IMG build: updates.BoardArtifact JSON plus
+// its DTB and boot signature as files in /in.
+type BoardFiles struct {
+	Artifact      json.RawMessage `json:"artifact"`
+	DTB           File            `json:"dtb"`
+	BootSignature *File           `json:"boot_signature,omitempty"`
 }
 
 // File names a file in /in and its expected sha256 (lower hex).
@@ -132,6 +153,19 @@ func (s *BuildSpec) Validate() error {
 	}
 	if len(s.InstallPolicy) == 0 {
 		return errors.New("build spec: install_policy is required")
+	}
+	if s.LocalRoot != nil {
+		if err := s.LocalRoot.Validate(); err != nil {
+			return fmt.Errorf("build spec: %w", err)
+		}
+	}
+	if b := s.BoardFiles; b != nil {
+		if s.Format != "img" {
+			return errors.New("build spec: board files need format img")
+		}
+		if len(b.Artifact) == 0 || !b.DTB.valid() || (b.BootSignature != nil && !b.BootSignature.valid()) {
+			return errors.New("build spec: board needs an artifact, a dtb file and a valid boot signature file")
+		}
 	}
 	if len(s.Seed.Archives) != 0 {
 		return errors.New("build spec: seed.archives is filled by the assembler")

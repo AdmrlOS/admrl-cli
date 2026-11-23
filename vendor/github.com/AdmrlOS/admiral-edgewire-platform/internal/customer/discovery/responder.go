@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,7 +59,8 @@ type Responder struct {
 }
 
 type responderRun struct {
-	name   string
+	key    string          // the sorted name set, for change detection
+	names  map[string]bool // lower-case fully qualified names answered
 	c4     *ipv4.PacketConn
 	c6     *ipv6.PacketConn
 	ifaces map[int]net.Interface
@@ -71,6 +73,7 @@ type responderRun struct {
 type answerKey struct {
 	ifIndex int
 	qtype   dnsmessage.Type
+	name    string
 }
 
 type window struct {
@@ -84,26 +87,47 @@ func NewResponder(o ResponderOptions) *Responder { return &Responder{opts: o} }
 // Sent counts answers written (diagnostics and tests).
 func (r *Responder) Sent() uint64 { return r.sent.Load() }
 
-// Update serves N(c), restarting when the name changes (local names are
-// fixed per run); nil stops the responder.
-func (r *Responder) Update(c *lancred.DeviceCert) error {
+// MaxExtraNames bounds the extra names one responder answers.
+const MaxExtraNames = 8
+
+// Update serves N(c) plus the extra fully qualified names (an internal LAN
+// application's keyed labels, "<label>.local."), restarting when the name
+// set changes (local names are fixed per run); nil and no extra names stops
+// the responder. Extra names get exactly the treatment of N(c): A/AAAA
+// only, unicast replies, the same inbound and answer limits.
+func (r *Responder) Update(c *lancred.DeviceCert, extra ...string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	name := ""
-	if c != nil {
-		name = Name(c.Disc, c.Dev)
+	if len(extra) > MaxExtraNames {
+		return errors.New("discovery: too many extra names")
 	}
-	if r.run != nil && r.run.name == name {
+	names := map[string]bool{}
+	if c != nil {
+		names[strings.ToLower(Name(c.Disc, c.Dev))] = true
+	}
+	for _, n := range extra {
+		if !strings.HasSuffix(n, ".local.") || len(n) > 253 {
+			return errors.New("discovery: extra name must be a fully qualified .local. name")
+		}
+		names[strings.ToLower(n)] = true
+	}
+	list := make([]string, 0, len(names))
+	for n := range names {
+		list = append(list, n)
+	}
+	sort.Strings(list)
+	key := strings.Join(list, " ")
+	if r.run != nil && r.run.key == key {
 		return nil
 	}
 	if r.run != nil {
 		r.run.stop()
 		r.run = nil
 	}
-	if name == "" {
+	if len(names) == 0 {
 		return nil
 	}
-	run, err := r.start(name)
+	run, err := r.start(key, names)
 	if err != nil {
 		return err
 	}
@@ -139,12 +163,12 @@ func (r *Responder) interfaces() ([]net.Interface, error) {
 	return out, nil
 }
 
-func (r *Responder) start(name string) (*responderRun, error) {
+func (r *Responder) start(key string, names map[string]bool) (*responderRun, error) {
 	ifs, err := r.interfaces()
 	if err != nil {
 		return nil, err
 	}
-	run := &responderRun{name: name, ifaces: map[int]net.Interface{}, lim: map[int]*window{}, ans: map[answerKey]time.Time{}}
+	run := &responderRun{key: key, names: names, ifaces: map[int]net.Interface{}, lim: map[int]*window{}, ans: map[answerKey]time.Time{}}
 	lc := net.ListenConfig{Control: reuseControl}
 	if l, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:5353"); err == nil {
 		run.c4 = ipv4.NewPacketConn(l)
@@ -293,7 +317,8 @@ func (r *Responder) handle(run *responderRun, pkt []byte, ifIndex int, dst net.I
 	if q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA {
 		return nil // no PTR, SRV, TXT, ANY: nothing to enumerate
 	}
-	if q.Class&^qClassUnicast != dnsmessage.ClassINET || !strings.EqualFold(q.Name.String(), run.name) {
+	qname := strings.ToLower(q.Name.String())
+	if q.Class&^qClassUnicast != dnsmessage.ClassINET || !run.names[qname] {
 		return nil
 	}
 	group := (v6 && dst.Equal(group6.IP)) || (!v6 && dst.Equal(group4.IP))
@@ -302,7 +327,7 @@ func (r *Responder) handle(run *responderRun, pkt []byte, ifIndex int, dst net.I
 		return nil // QM from port 5353: a multicast reply would be seen by every host
 	}
 	addr, ok := r.localAddr(ifc, q.Type == dnsmessage.TypeA)
-	if !ok || run.answered(answerKey{ifIndex, q.Type}, now) {
+	if !ok || run.answered(answerKey{ifIndex, q.Type, qname}, now) {
 		return nil
 	}
 	hdr := dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: ResponseTTL}

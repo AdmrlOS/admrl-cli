@@ -1,4 +1,4 @@
-# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9
+# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261123060010-d2c123aabdd6
 ## explicit; go 1.27.2
 github.com/AdmrlOS/admiral-edgewire-platform/device
 github.com/AdmrlOS/admiral-edgewire-platform/grant
@@ -20,6 +20,7 @@ github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sessionpolicy
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/signal
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/transportcfg
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/wirecodec
+github.com/AdmrlOS/admiral-edgewire-platform/internal/localmode
 github.com/AdmrlOS/admiral-edgewire-platform/internal/observation
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue/client
@@ -31,6 +32,7 @@ github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuegrant
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuelan
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuepolicy
 github.com/AdmrlOS/admiral-edgewire-platform/issuer
+github.com/AdmrlOS/admiral-edgewire-platform/local
 github.com/AdmrlOS/admiral-edgewire-platform/meter
 github.com/AdmrlOS/admiral-edgewire-platform/rescue
 github.com/AdmrlOS/admiral-edgewire-platform/signal
@@ -197,15 +199,19 @@ github.com/pion/turn/v5/internal/client
 github.com/pion/turn/v5/internal/ipnet
 github.com/pion/turn/v5/internal/proto
 github.com/pion/turn/v5/internal/server
-# github.com/qdynamicsco/admrl-core v0.1.4
+# github.com/qdynamicsco/admrl-core v0.1.8
 ## explicit; go 1.24.6
 github.com/qdynamicsco/admrl-core/api/container
 github.com/qdynamicsco/admrl-core/api/desired
 github.com/qdynamicsco/admrl-core/api/device
 github.com/qdynamicsco/admrl-core/api/imagesig
+github.com/qdynamicsco/admrl-core/api/localmode
 github.com/qdynamicsco/admrl-core/api/mediaindex
 github.com/qdynamicsco/admrl-core/api/network
+github.com/qdynamicsco/admrl-core/api/services
 github.com/qdynamicsco/admrl-core/api/standalone
+github.com/qdynamicsco/admrl-core/api/state
+github.com/qdynamicsco/admrl-core/api/updates
 # github.com/qdynamicsco/admrl-core/compose v0.1.4
 ## explicit; go 1.24.6
 github.com/qdynamicsco/admrl-core/compose

@@ -376,7 +376,7 @@ func (e *Env) devDaemon(ctx context.Context, f *startFlags) (err error) {
 	}
 	if sf, _ := devsync.LoadSession(dir); sf != nil && sf.Session != "" {
 		hello.Session = sf.Session
-	} else if t.s.LAN() {
+	} else if t.s.LAN() && fresh == "" {
 		return errors.New("over the local network a developer session can only be rejoined: start it while the API is reachable")
 	}
 	dm := devsync.NewDaemon(f.device, sock)

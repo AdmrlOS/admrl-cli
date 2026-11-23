@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
+	"github.com/qdynamicsco/admrl-core/api/localmode"
 	"github.com/qdynamicsco/admrl-core/api/mediaindex"
 	"github.com/qdynamicsco/admrl-core/api/network"
 	yaml "go.yaml.in/yaml/v3"
@@ -28,6 +30,8 @@ const maxConfigBytes = 1 << 20
 // Config is admiral.yaml (contract 1.1). Workload settings never go here:
 // they live in the compose file (x-admrl).
 type Config struct {
+	// Board is the Admiral board the media is for: `board: x86`, or
+	// `board: {base: x86}`.
 	Board   string
 	Compose string // relative to Dir unless absolute
 	Format  string
@@ -35,8 +39,20 @@ type Config struct {
 	// Telemetry is the metrics-and-logs tier; nil means on (the default).
 	Telemetry *bool
 	Install   Install
-	// Dir is the directory of the file ("" when there is no file).
-	Dir string
+	// Root is the build root kid (written by the first build), Devices the
+	// addresses of this build's devices (skip discovery), LAN false turns
+	// local mode off.
+	Root    string
+	Devices []string
+	LAN     *bool
+	// DTS is the build board's device tree source: a file (relative to Dir)
+	// or, when DTSInline, the text itself. Modules are extra_modules.
+	DTS       string
+	DTSInline bool
+	Modules   []string
+	// Dir is the directory of the file ("" when there is no file) and Path
+	// the file itself.
+	Dir, Path string
 }
 
 // Install is the install-policy part of admiral.yaml.
@@ -45,10 +61,17 @@ type Install struct {
 	RequireTPM            bool
 }
 
+// LocalOn reports whether the media carry a local root (lan: false turns it off).
+func (c *Config) LocalOn() bool { return c == nil || c.LAN == nil || *c.LAN }
+
 // TelemetryOn reports the metrics-and-logs tier.
 func (c *Config) TelemetryOn() bool { return c == nil || c.Telemetry == nil || *c.Telemetry }
 
-var topKeys = []string{"board", "compose", "format", "network", "telemetry", "install"}
+var topKeys = []string{"board", "compose", "format", "network", "telemetry", "install", "root", "devices", "lan"}
+
+var boardKeys = []string{"base", "dts", "modules"}
+
+var moduleRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 var installKeys = []string{"requireDiskEncryption", "requireTPM"}
 
@@ -97,7 +120,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.Dir = abs
+	c.Dir, c.Path = abs, filepath.Join(abs, filepath.Base(path))
 	return c, nil
 }
 
@@ -122,14 +145,36 @@ func ParseConfig(data []byte, name string) (*Config, error) {
 	err := eachKey(name, root, func(key string, k, v *yaml.Node) error {
 		switch key {
 		case "board":
+			return parseBoard(name, v, c)
+		case "root":
 			s, err := scalarString(name, key, v)
 			if err != nil {
 				return err
 			}
-			if !mediaindex.ValidBoardID(s) {
-				return cfgErr(name, v.Line, "board %q is not a board id (see 'admrl build boards')", s)
+			if !localmode.ValidKID(s) {
+				return cfgErr(name, v.Line, "root %q is not a build root id (lr_ and 16 hex digits); the first 'admrl build' writes it", s)
 			}
-			c.Board = s
+			c.Root = s
+		case "devices":
+			if v.Kind != yaml.SequenceNode || len(v.Content) > 16 {
+				return cfgErr(name, v.Line, "devices must be a list of at most 16 addresses (192.168.1.40 or edge-2.local)")
+			}
+			for _, it := range v.Content {
+				a, err := scalarString(name, "devices", it)
+				if err != nil {
+					return err
+				}
+				if a == "" || strings.ContainsAny(a, " /\t") {
+					return cfgErr(name, it.Line, "devices: %q is not an address", a)
+				}
+				c.Devices = append(c.Devices, a)
+			}
+		case "lan":
+			b, err := boolValue(name, key, v)
+			if err != nil {
+				return err
+			}
+			c.LAN = &b
 		case "compose":
 			s, err := scalarString(name, key, v)
 			if err != nil {
@@ -171,6 +216,66 @@ func ParseConfig(data []byte, name string) (*Config, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// parseBoard reads `board: <id>` or `board: {base, dts, modules}`.
+func parseBoard(file string, v *yaml.Node, c *Config) error {
+	if v.Kind != yaml.MappingNode {
+		s, err := scalarString(file, "board", v)
+		if err != nil {
+			return err
+		}
+		if !mediaindex.ValidBoardID(s) {
+			return cfgErr(file, v.Line, "board %q is not a board id (see 'admrl build boards')", s)
+		}
+		c.Board = s
+		return nil
+	}
+	err := eachKey(file, v, func(key string, k, val *yaml.Node) error {
+		switch key {
+		case "base":
+			s, err := scalarString(file, "board.base", val)
+			if err != nil {
+				return err
+			}
+			if !mediaindex.ValidBoardID(s) {
+				return cfgErr(file, val.Line, "board.base %q is not a board id (see 'admrl build boards')", s)
+			}
+			c.Board = s
+		case "dts":
+			if val.Kind != yaml.ScalarNode || strings.TrimSpace(val.Value) == "" {
+				return cfgErr(file, val.Line, "board.dts must be a file name or the device tree source text")
+			}
+			c.DTS, c.DTSInline = val.Value, strings.Contains(strings.TrimSpace(val.Value), "\n")
+			if !c.DTSInline {
+				c.DTS = strings.TrimSpace(val.Value)
+			}
+		case "modules":
+			if val.Kind != yaml.SequenceNode {
+				return cfgErr(file, val.Line, "board.modules must be a list of module names")
+			}
+			for _, it := range val.Content {
+				m, err := scalarString(file, "board.modules", it)
+				if err != nil {
+					return err
+				}
+				if !moduleRe.MatchString(m) {
+					return cfgErr(file, it.Line, "board.modules: %q is not a module name", m)
+				}
+				c.Modules = append(c.Modules, m)
+			}
+		default:
+			return unknownKey(file, "board", key, k.Line, boardKeys)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if c.Board == "" {
+		return cfgErr(file, v.Line, "board.base is required (the Admiral board whose boot firmware the device uses)")
+	}
+	return nil
 }
 
 func unknownKey(file, parent, key string, line int, allowed []string) error {

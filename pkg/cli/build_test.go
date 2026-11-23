@@ -413,7 +413,7 @@ func TestBuildRefusals(t *testing.T) {
 		}, nil, 1, "nothing was built"},
 		{"no board", nil, []string{"--board", ""}, 2, "which board?"},
 		{"bad format", nil, []string{"--format", "vmdk"}, 2, "--format must be iso or img"},
-		{"admiral.yaml unknown key", func(w *buildWorld) { w.writeFile("admiral.yaml", "board: x86\nlan: false\n") }, nil, 2, `unknown key "lan"`},
+		{"admiral.yaml unknown key", func(w *buildWorld) { w.writeFile("admiral.yaml", "board: x86\nwifi: on\n") }, nil, 2, `unknown key "wifi"`},
 		{"missing -f", nil, []string{"-f", "nope.yaml"}, 2, "nope.yaml does not exist"},
 		{"output is a dir", nil, []string{"-o", "."}, 2, "is a directory"},
 		{"no compose", func(w *buildWorld) { _ = os.Remove(filepath.Join(w.dir, "compose.yaml")) }, nil, 2, "no compose file in"},
@@ -506,13 +506,7 @@ func TestBuildBoards(t *testing.T) {
 func TestBuildHelpHidesDevKnobs(t *testing.T) {
 	for _, args := range [][]string{{"build", "--help"}, {"build", "boards", "--help"}, {"--help"}} {
 		_, out, _ := cli(t, args...)
-		for _, w := range []string{"ADMRL_BUILD_USAGE", "ADMRL_BUILD_IMAGE", "--api", "--pair-url", "lan"} {
-			if w == "lan" {
-				if strings.Contains(out, "lan:") {
-					t.Errorf("%v mentions lan:", args)
-				}
-				continue
-			}
+		for _, w := range []string{"ADMRL_BUILD_USAGE", "ADMRL_BUILD_IMAGE", "--api", "--pair-url"} {
 			if strings.Contains(out, w) && !(w == "--api" && args[0] == "--help") {
 				t.Errorf("%v help mentions %s", args, w)
 			}

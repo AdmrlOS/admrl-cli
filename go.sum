@@ -1,5 +1,5 @@
-github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9 h1:/t+IR6JkPiw4baETUMvyiA3Bfco2CK3MCTek90uHcSE=
-github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261119164530-c9b5718befb9/go.mod h1:3aA5Wzuadhl/EmNC2UfI+/j1sFHx2XvI4rB3WPxUf/Y=
+github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261123060010-d2c123aabdd6 h1:VD6VOypClspTUMYl6ZRkZP4CT9gOL+I5clFCwLNc/jw=
+github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261123060010-d2c123aabdd6/go.mod h1:3aA5Wzuadhl/EmNC2UfI+/j1sFHx2XvI4rB3WPxUf/Y=
 github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa h1:bFDwHuSTmmD3lDcams+KBkLurAChCck3b0fUwARDBDM=
 github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa/go.mod h1:C4857utNYicyva99k3uXgZa8tf32/VLby63kwhC2IDc=
 github.com/AdmrlOS/quic-go v0.65.0-admrl.1 h1:u9oPfRLCh2NogVOy7IBXfcvkl/P53c6MJg8ni8suVj0=
@@ -47,8 +47,8 @@ github.com/pion/transport/v5 v5.1.1 h1:Sauq8YJqRopgRfIgnpfKpdpKG14g0N4jWlRgpWsEf
 github.com/pion/transport/v5 v5.1.1/go.mod h1:Qxw6fCEjFWQkRDZOhS4Vf+neJBcihauvA3uyEa1J1F0=
 github.com/pion/turn/v5 v5.1.2 h1:acEOO+D5txJ52vKfcilmSMItfP23Q9K6pJ1LM5P2VV0=
 github.com/pion/turn/v5 v5.1.2/go.mod h1:57Oadc8fHnac15VFyCd6nEaBTVZBxQe2POUMD4lsHRA=
-github.com/qdynamicsco/admrl-core v0.1.4 h1:YiC0aGv/TG92ZQAauyB9c3xCzwh+rr09nwqi/T7keAw=
-github.com/qdynamicsco/admrl-core v0.1.4/go.mod h1:XfGfp+yDH4+BoWW+nY7I/BhVIUMmlXQrzCrSuQhwQTs=
+github.com/qdynamicsco/admrl-core v0.1.8 h1:a/kK21576UM1mUFP+vel9RaGMeDYd90x3tcrBhRp2Sk=
+github.com/qdynamicsco/admrl-core v0.1.8/go.mod h1:XfGfp+yDH4+BoWW+nY7I/BhVIUMmlXQrzCrSuQhwQTs=
 github.com/qdynamicsco/admrl-core/compose v0.1.4 h1:8FTT+yDZaOXAs3nllyfg7jNrfD17J9I8rDZhBbmxmxk=
 github.com/qdynamicsco/admrl-core/compose v0.1.4/go.mod h1:CT+R/j1vW3aarGNRZM1vMSvdt7rYNJkJyyFYAWwYJXE=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=

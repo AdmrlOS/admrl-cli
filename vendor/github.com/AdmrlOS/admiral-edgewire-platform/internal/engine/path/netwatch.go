@@ -11,12 +11,14 @@ import (
 	"github.com/pion/transport/v5"
 )
 
-// WatchInterval is how often WatchInterfaces re-reads the host's addresses.
-// A read is one getifaddrs/netlink dump (tens of microseconds, no packets), so
-// 250 ms costs well under 0.1% of a core; OS route notifications (macOS route
-// socket, Linux netlink) would cut the latency to ~0 but need
-// platform-specific code and, on Linux, golang.org/x/sys (already indirect).
+// WatchInterval is how often WatchInterfaces re-reads the host's addresses
+// when no kernel notification source is available (injected or virtual
+// stacks, non-Linux hosts). A read is one getifaddrs/netlink dump.
 const WatchInterval = 250 * time.Millisecond
+
+// watchFallback is the safety re-read while a kernel notification source is
+// live: it only covers a lost notification (socket buffer overrun).
+const watchFallback = 30 * time.Second
 
 // WatchInterfaces polls the host's usable unicast addresses (interfaces kept
 // by filter, loopback and link-local excluded) and sends on the returned
@@ -37,6 +39,16 @@ func watchFrom(ctx context.Context, n transport.Net, filter func(string) bool, e
 		every = WatchInterval
 	}
 	out := make(chan struct{}, 1)
+	// The real host on Linux: the kernel announces link and address changes
+	// on a netlink route socket, so the idle path costs nothing.
+	var kick <-chan struct{}
+	if n == nil {
+		if k, stop := routeChanges(); k != nil {
+			kick = k
+			context.AfterFunc(ctx, stop)
+			every = max(every, watchFallback)
+		}
+	}
 	go func() {
 		defer close(out)
 		t := time.NewTicker(every)
@@ -46,6 +58,11 @@ func watchFrom(ctx context.Context, n transport.Net, filter func(string) bool, e
 			case <-ctx.Done():
 				return
 			case <-t.C:
+			case _, ok := <-kick:
+				if !ok { // notification source failed: back to polling
+					kick = nil
+					t.Reset(WatchInterval)
+				}
 			}
 			if cur := addrSignatureWithLoopback(n, filter, includeLoopback); cur != last {
 				last = cur
