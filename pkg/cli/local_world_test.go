@@ -20,7 +20,9 @@ import (
 	"github.com/AdmrlOS/admiral-edgewire-platform/signal"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/qdynamicsco/admrl-cli/internal/localstore"
+	"github.com/qdynamicsco/admrl-core/api/container"
 	"github.com/qdynamicsco/admrl-core/api/localmode"
+	"github.com/qdynamicsco/admrl-core/api/state"
 )
 
 const localTestDev = "22222222-2222-4222-8222-222222222222"
@@ -50,7 +52,7 @@ type localWorld struct {
 	targets []string
 	applied []localmode.Apply
 	minSeen []byte
-	status  map[string]any
+	status  state.DeviceState
 }
 
 func newLocalWorld(t *testing.T) *localWorld {
@@ -67,7 +69,7 @@ func newLocalWorld(t *testing.T) *localWorld {
 	}
 	_, rk, _ := st.Root(root.KID)
 	w := &localWorld{t: t, st: st, root: root, rootK: rk, enabled: true,
-		status: map[string]any{"deviceId": localTestDev, "workload": map[string]any{"state": "RUNNING", "configurationName": "shop"}}}
+		status: state.DeviceState{DeviceID: localTestDev, Workload: &container.ContainerStatus{State: "RUNNING", ConfigurationName: "shop"}}}
 	w.devKey, _ = identity.Generate()
 	c, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	w.port = c.LocalAddr().(*net.UDPAddr).Port
@@ -148,8 +150,11 @@ func (w *localWorld) serve(c net.Conn, target string) {
 		_ = writeFrame(c, localmode.Response{OK: true, Body: b})
 	}
 	switch req.Op {
-	case localmode.OpStatus, localmode.OpDocument:
-		b, _ := json.Marshal(w.status)
+	case localmode.OpStatus: // the agent answers CBOR (keyasint)
+		b, _ := cbor.Marshal(&w.status)
+		_ = writeFrame(c, localmode.Response{OK: true, Body: b})
+	case localmode.OpDocument: // the agent answers JSON
+		b, _ := json.Marshal(&w.status)
 		_ = writeFrame(c, localmode.Response{OK: true, Body: b})
 	case localmode.OpApply:
 		var a localmode.Apply

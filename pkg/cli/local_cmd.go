@@ -20,6 +20,7 @@ import (
 	"github.com/qdynamicsco/admrl-cli/pkg/ui"
 	"github.com/qdynamicsco/admrl-core/api/desired"
 	"github.com/qdynamicsco/admrl-core/api/localmode"
+	"github.com/qdynamicsco/admrl-core/api/state"
 	"github.com/spf13/cobra"
 )
 
@@ -565,6 +566,15 @@ func (e *Env) localView(ctx context.Context, t *localTarget, output string, docu
 	b, err := rawOp(ctx, s, op, nil)
 	if err != nil {
 		return err
+	}
+	if !document {
+		// The status op answers a state document in CBOR keyasint: decode
+		// it into the typed document so the output has field names.
+		var ds state.DeviceState
+		if err := cbor.Unmarshal(b, &ds); err != nil {
+			return fmt.Errorf("the device sent an unreadable answer: %w", err)
+		}
+		return e.printValue(&ds, output)
 	}
 	v, err := decodeAny(b)
 	if err != nil {
