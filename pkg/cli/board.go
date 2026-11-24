@@ -399,11 +399,17 @@ func (e *Env) boardTryCloud(ctx context.Context, f *boardFlags, cfg *build.Confi
 		if err != nil {
 			continue
 		}
+		// GET /devices/{id}/state answers {device, summary, state: DeviceState}.
 		var st struct {
-			BoardTry *localmode.BoardDiff `json:"boardTry"`
+			State struct {
+				BoardTry *localmode.BoardDiff `json:"boardTry"`
+			} `json:"state"`
 		}
-		if json.Unmarshal(api.Unwrap(resp.Body), &st) == nil && st.BoardTry != nil && st.BoardTry.Revision == rev && st.BoardTry.Outcome != "pending" && st.BoardTry.Outcome != "" {
-			return e.printBoardDiff(st.BoardTry)
+		if json.Unmarshal(api.Unwrap(resp.Body), &st) != nil {
+			continue
+		}
+		if bt := st.State.BoardTry; bt != nil && bt.Revision == rev && bt.Outcome != "pending" && bt.Outcome != "" {
+			return e.printBoardDiff(bt)
 		}
 	}
 	return fmt.Errorf("no outcome from %s after %s: '%s state device %s' shows boardTry when it arrives", arg, tryTimeout, e.name(), arg)

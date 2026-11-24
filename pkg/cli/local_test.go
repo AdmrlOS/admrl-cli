@@ -540,9 +540,10 @@ func TestBoardTryCloud(t *testing.T) {
 		case r.URL.Path == "/v1/devices/"+dev+"/state":
 			bt := map[string]any{"revision": 2, "outcome": "pending"}
 			if tried {
-				bt["outcome"] = "committed"
+				bt["outcome"], bt["reason"], bt["removed"] = "rolled_back", "hardware regression: NIC 58:02:05:de:51:b3/rtl88x2ce missing", []string{"nic 58:02:05:de:51:b3/rtl88x2ce"}
 			}
-			reply(rw, 200, "ok", map[string]any{"boardTry": bt})
+			// The real shape of GET /devices/{id}/state (the Orin run).
+			reply(rw, 200, "ok", map[string]any{"device": map[string]any{"id": dev}, "summary": map[string]any{}, "state": map[string]any{"boardTry": bt}})
 		default:
 			reply(rw, 404, "no", nil)
 		}
@@ -553,7 +554,7 @@ func TestBoardTryCloud(t *testing.T) {
 	_ = os.WriteFile("admiral.yaml", []byte("board:\n  base: nvidia-orin-nano-super-devkit\n  dts: ./carrier.dts\n"), 0o600)
 	_ = os.WriteFile("carrier.dts", []byte("/dts-v1/;\n/ { model = \"lab\"; };\n"), 0o600)
 	code, out, errs := cli(t, "board", "try", dev, "--board", board, "--api", api.URL, "--org", "org-1")
-	if code != 0 || !tried || pending != 0 {
+	if code != 1 || !tried || pending != 0 || !strings.Contains(out, "rolled back") || !strings.Contains(out, "removed hardware:\n  nic 58:02:05:de:51:b3/rtl88x2ce") {
 		t.Fatalf("board try: %d %q %q tried=%v pending=%d", code, out, errs, tried, pending)
 	}
 	if upload["dev"] != true || fmt.Sprint(upload["devices"]) != "["+dev+"]" || upload["top_level"] != "carrier.dts" {
