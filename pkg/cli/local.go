@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +21,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/qdynamicsco/admrl-cli/internal/build"
 	"github.com/qdynamicsco/admrl-cli/internal/localstore"
+	"github.com/qdynamicsco/admrl-cli/pkg/api"
 	"github.com/qdynamicsco/admrl-cli/pkg/sshproxy"
 	"github.com/qdynamicsco/admrl-core/api/localmode"
 	"github.com/spf13/cobra"
@@ -36,6 +39,10 @@ var (
 // errLocalClaimed: the device refused local access because it has been
 // claimed; the store entry is already marked.
 var errLocalClaimed = errors.New("device claimed")
+
+// claimCheckTimeout bounds the cloud question asked about an unreachable
+// saved device (tests shorten it).
+var claimCheckTimeout = 3 * time.Second
 
 // localStore is <config dir>/local.
 func (e *Env) localStore() (*localstore.Store, error) {
@@ -234,7 +241,41 @@ func (t *localTarget) dial(ctx context.Context) (*local.Session, netip.AddrPort,
 			}
 		}
 	}
-	return nil, netip.AddrPort{}, fmt.Errorf("cannot reach %s on the local network (it must be powered on and on the same network as this machine). '%s local discover' looks for it; add its address with '%s local trust <address>'", t.dev.Name, t.e.name(), t.e.name())
+	if t.claimedInCloud(ctx) {
+		t.markClaimed()
+		return nil, netip.AddrPort{}, errLocalClaimed
+	}
+	return nil, netip.AddrPort{}, fmt.Errorf("cannot reach %s on the local network (it must be powered on and on the same network as this machine). '%s local discover' looks for it; add its address with '%s local trust <address>'. If it was claimed, its local access has ended: '%s local forget %s' removes it here", t.dev.Name, t.e.name(), t.e.name(), t.e.name(), t.dev.Name)
+}
+
+// claimedInCloud reports whether an unreachable saved device is now in the
+// signed-in organisation. A claimed device closes its local port, so a
+// machine that holds only a grant cannot tell "claimed" from "switched off"
+// on the LAN. Asked only after every local address failed, only with a
+// stored login and organisation (never a sign-in prompt), bounded to a few
+// seconds; any doubt answers false.
+func (t *localTarget) claimedInCloud(ctx context.Context) bool {
+	if localmode.IsLocalDeviceID(t.dev.ID) || !uuidRe.MatchString(t.dev.ID) {
+		return false // never online: it cannot have been claimed
+	}
+	c, err := t.e.client("")
+	if err != nil {
+		return false
+	}
+	org := os.Getenv("ADMRL_ORG")
+	if org == "" {
+		if saved, err := t.e.store.Load(); err == nil {
+			org = saved.Org
+		}
+	}
+	if org == "" {
+		return false
+	}
+	c.OrgID = org
+	cctx, cancel := context.WithTimeout(ctx, claimCheckTimeout)
+	defer cancel()
+	_, err = c.Raw(cctx, &api.Request{Method: http.MethodGet, Path: "/v1/devices/" + url.PathEscape(t.dev.ID)})
+	return err == nil
 }
 
 // remember moves the working address to the front of the saved ones and

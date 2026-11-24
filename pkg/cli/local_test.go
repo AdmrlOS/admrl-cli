@@ -96,18 +96,19 @@ func TestLocalApplyLogsRevoke(t *testing.T) {
 	}
 	// dry run: diff, nothing applied.
 	code, out, errs := cli(t, "local", "apply", "--dry-run")
-	if code != 0 || !strings.Contains(out, "+ service web") || len(w.applied) != 0 {
-		t.Fatalf("dry run: %d %q %q applied=%d", code, out, errs, len(w.applied))
+	if code != 0 || !strings.Contains(out, "+ service web") || len(w.appliedNow()) != 0 {
+		t.Fatalf("dry run: %d %q %q applied=%d", code, out, errs, len(w.appliedNow()))
 	}
 	// no terminal and no --yes: refuses, says what to do.
 	if code, _, errs := cli(t, "local", "apply"); code != 2 || !strings.Contains(errs, "--yes") {
 		t.Fatalf("apply w/o yes: %d %q", code, errs)
 	}
 	code, _, errs = cli(t, "local", "apply", "--yes")
-	if code != 0 || len(w.applied) != 1 || !strings.Contains(errs, "Applied to lab-1 (local version 1)") {
-		t.Fatalf("apply: %d %q %d", code, errs, len(w.applied))
+	applied := w.appliedNow()
+	if code != 0 || len(applied) != 1 || !strings.Contains(errs, "Applied to lab-1 (local version 1)") {
+		t.Fatalf("apply: %d %q %d", code, errs, len(applied))
 	}
-	a := w.applied[0]
+	a := applied[0]
 	var set map[string]any
 	if json.Unmarshal(a.Services, &set) != nil || set["configurationName"] != "shop" || !strings.Contains(a.Compose, "ghcr.io/acme/web:1") {
 		t.Fatalf("apply body: %s %q", a.Services, a.Compose)
@@ -122,7 +123,7 @@ func TestLocalApplyLogsRevoke(t *testing.T) {
 		t.Fatalf("revoke-all: %d %q %q", code, out, errs)
 	}
 	var floor local.Signed
-	if err := cbor.Unmarshal(w.minSeen, &floor); err != nil {
+	if err := cbor.Unmarshal(w.floorNow(), &floor); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := local.VerifyMinNBF(w.rootK.Public(), floor); err != nil || n > time.Now().Unix() || n < time.Now().Unix()-120 {
@@ -559,5 +560,64 @@ func TestBoardTryCloud(t *testing.T) {
 	}
 	if upload["dev"] != true || fmt.Sprint(upload["devices"]) != "["+dev+"]" || upload["top_level"] != "carrier.dts" {
 		t.Fatalf("upload %v", upload)
+	}
+}
+
+// A claimed device closes its local port, so another machine of the build
+// (a grant holder) sees it as unreachable. With a stored login the CLI asks
+// the cloud once, marks the entry claimed and the next command goes to the
+// cloud; signed out, or a device the organisation does not have, keeps the
+// plain unreachable message.
+func TestLocalUnreachableClaimedDevice(t *testing.T) {
+	w := newLocalWorld(t)
+	w.trust(t)
+	dir := os.Getenv("ADMRL_CONFIG_DIR")
+	w.host.Close() // claimed: the device stops answering on the LAN
+	oldR := localResolve
+	localResolve = func(context.Context, []byte, string) ([]netip.Addr, error) { return nil, nil }
+	t.Cleanup(func() { localResolve = oldR })
+
+	// Signed out: no cloud question, the old message plus the forget hint.
+	code, _, errs := cli(t, "local", "status", "lab-1")
+	if code != 1 || !strings.Contains(errs, "cannot reach lab-1") || !strings.Contains(errs, "local forget lab-1") {
+		t.Fatalf("signed out: %d %q", code, errs)
+	}
+
+	var mu sync.Mutex
+	known := false
+	asked := 0
+	api := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/v1/devices/"+localTestDev {
+			asked++
+			if r.Header.Get("X-Organization-ID") != "org-1" {
+				t.Errorf("org header %q", r.Header.Get("X-Organization-ID"))
+			}
+			if known {
+				reply(rw, 200, "ok", map[string]any{"id": localTestDev})
+				return
+			}
+		}
+		reply(rw, 404, "not found", nil)
+	}))
+	t.Cleanup(api.Close)
+	_ = os.WriteFile(filepath.Join(dir, "credentials.json"), []byte(fmt.Sprintf(`{"api":%q,"token":"admrl_cli_t","user_id":"u1","org":"org-1","expires_at":%q}`, api.URL, time.Now().Add(time.Hour).Format(time.RFC3339))), 0o600)
+
+	// Not in the organisation: still just unreachable.
+	if code, _, errs := cli(t, "local", "status", "lab-1"); code != 1 || !strings.Contains(errs, "cannot reach lab-1") || asked != 1 {
+		t.Fatalf("unknown to the org: %d %q asked=%d", code, errs, asked)
+	}
+	// Claimed into the organisation: said once, entry marked.
+	mu.Lock()
+	known = true
+	mu.Unlock()
+	code, _, errs = cli(t, "local", "status", "lab-1")
+	if code != 1 || !strings.Contains(errs, "was claimed into an organisation") {
+		t.Fatalf("claimed: %d %q", code, errs)
+	}
+	devs, _ := w.st.Devices()
+	if len(devs) != 1 || !devs[0].Claimed {
+		t.Fatalf("not marked claimed: %+v", devs)
 	}
 }

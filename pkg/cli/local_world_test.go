@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -180,12 +181,13 @@ func (w *localWorld) serve(c net.Conn, target string) {
 			_ = writeFrame(c, localmode.Response{Code: "invalid", Error: err.Error()})
 			return
 		}
+		w.mu.Lock()
 		if !a.DryRun {
-			w.mu.Lock()
 			w.applied = append(w.applied, a)
-			w.mu.Unlock()
 		}
-		ok(localmode.ApplyResult{Diff: "+ service web (image ghcr.io/acme/web:1)", Applied: !a.DryRun, Version: len(w.applied)})
+		n := len(w.applied)
+		w.mu.Unlock()
+		ok(localmode.ApplyResult{Diff: "+ service web (image ghcr.io/acme/web:1)", Applied: !a.DryRun, Version: n})
 	case localmode.OpLogs:
 		ok(nil)
 		_ = writeFrame(c, localmode.LogLine{Time: time.Unix(1700000000, 0), Service: "web", Line: "hello from web"})
@@ -197,6 +199,20 @@ func (w *localWorld) serve(c net.Conn, target string) {
 	default:
 		_ = writeFrame(c, localmode.Response{Code: "denied", Error: "not supported here"})
 	}
+}
+
+// appliedNow and floorNow read what the fake device recorded (its session
+// goroutines write them).
+func (w *localWorld) appliedNow() []localmode.Apply {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.applied)
+}
+
+func (w *localWorld) floorNow() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.minSeen)
 }
 
 // trust runs `local trust --trust-new` for the world and returns the saved name.
