@@ -172,11 +172,11 @@ type Revision struct {
 	Dev      bool            `json:"dev"`
 	Devices  []string        `json:"devices,omitempty"`
 	State    string          `json:"state"`
-	Report   json.RawMessage `json:"report,omitempty"` // the validator report (V1..V11), as the dashboard shows it
+	Report   json.RawMessage `json:"report,omitempty" swaggertype:"object"` // the validator report (V1..V11), as the dashboard shows it
 	Expires  *time.Time      `json:"expires,omitempty"`
 	// Artifact is updates.BoardArtifact JSON; BootSignatureB64 / DTBB64 are
 	// never inlined (URLs inside Artifact).
-	Artifact json.RawMessage `json:"artifact,omitempty"`
+	Artifact json.RawMessage `json:"artifact,omitempty" swaggertype:"object"`
 }
 
 // DevRevisionTTL is the install window of a dev revision.
@@ -319,6 +319,25 @@ func Fingerprint(ed25519, mldsa65 []byte) string {
 	s := hex.EncodeToString(h.Sum(nil)[:16])
 	return s[0:8] + "-" + s[8:16] + "-" + s[16:24] + "-" + s[24:32]
 }
+
+// LocalDeviceID is the LAN-only id of a device that has no backend id yet
+// (it has never been online; standalone-build Addendum D5.1): a UUID derived
+// from its identity key, version nibble 8 (never a backend v4 id). It labels
+// the device in local mode only; a claim needs the backend id.
+func LocalDeviceID(ed25519, mldsa65 []byte) string {
+	h := sha256.New()
+	h.Write([]byte("admrl-local-dev/v1"))
+	h.Write(ed25519)
+	h.Write(mldsa65)
+	b := h.Sum(nil)[:16]
+	b[6] = b[6]&0x0f | 0x80
+	b[8] = b[8]&0x3f | 0x80
+	s := hex.EncodeToString(b)
+	return s[0:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:32]
+}
+
+// IsLocalDeviceID reports whether id has the LocalDeviceID shape (version 8).
+func IsLocalDeviceID(id string) bool { return len(id) == 36 && id[14] == '8' }
 
 // ---- registration and cloud board try ----
 

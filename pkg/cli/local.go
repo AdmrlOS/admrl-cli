@@ -104,9 +104,12 @@ func (p *pinError) Error() string { return p.msg }
 
 // pinFunc checks the key of a saved device on every dial (first contact is
 // `local trust`): a changed key is an error, never an update.
+// The pin is the key: the same key under a new id is the same device whose
+// local id became its backend id (first online boot, Addendum D5.3); the
+// caller saves the new id.
 func (e *Env) pinFunc(known localstore.Device) func(string, identity.PublicKey) error {
 	return func(id string, pub identity.PublicKey) error {
-		if known.ID == id && known.Pub.Equal(pub) {
+		if known.Pub.Equal(pub) && (known.ID == id || localmode.IsLocalDeviceID(known.ID)) {
 			return nil
 		}
 		return &pinError{fmt.Sprintf("the key of %s changed (pinned %s, now %s): this is another device, or someone is impersonating it. If you reinstalled it, run '%s local forget %s' and then '%s local trust'",
@@ -185,8 +188,15 @@ func (t *localTarget) dial(ctx context.Context) (*local.Session, netip.AddrPort,
 	tried := 0
 	try := func(ap netip.AddrPort, timeout time.Duration) (*local.Session, bool, error) {
 		tried++
-		s, _, err := t.e.dialAddr(ctx, t.st, t.dev.RootKID, t.dev.ID, t.e.pinFunc(t.dev), ap, timeout)
+		want := t.dev.ID
+		if localmode.IsLocalDeviceID(want) {
+			want = "" // it may have its backend id now: the pinned key decides
+		}
+		s, info, err := t.e.dialAddr(ctx, t.st, t.dev.RootKID, want, t.e.pinFunc(t.dev), ap, timeout)
 		if err == nil {
+			if info.ID != t.dev.ID {
+				t.dev.ID = info.ID
+			}
 			t.remember(ap)
 			return s, true, nil
 		}
@@ -227,12 +237,10 @@ func (t *localTarget) dial(ctx context.Context) (*local.Session, netip.AddrPort,
 	return nil, netip.AddrPort{}, fmt.Errorf("cannot reach %s on the local network (it must be powered on and on the same network as this machine). '%s local discover' looks for it; add its address with '%s local trust <address>'", t.dev.Name, t.e.name(), t.e.name())
 }
 
-// remember moves the working address to the front of the saved ones.
+// remember moves the working address to the front of the saved ones and
+// saves the device's current id.
 func (t *localTarget) remember(ap netip.AddrPort) {
 	a := addrString(ap)
-	if len(t.dev.Addrs) > 0 && t.dev.Addrs[0] == a {
-		return
-	}
 	addrs := []string{a}
 	for _, x := range t.dev.Addrs {
 		if x != a && len(addrs) < 4 {
@@ -240,16 +248,27 @@ func (t *localTarget) remember(ap netip.AddrPort) {
 		}
 	}
 	t.dev.Addrs = addrs
-	if devs, err := t.st.Devices(); err == nil {
-		_ = t.st.Save(devs.Put(t.dev))
-	}
+	t.save()
 }
 
 func (t *localTarget) markClaimed() {
 	t.dev.Claimed = true
-	if devs, err := t.st.Devices(); err == nil {
-		_ = t.st.Save(devs.Put(t.dev))
+	t.save()
+}
+
+// save writes t.dev over the saved device with the same key (its id may
+// have changed from the local id to the backend id).
+func (t *localTarget) save() {
+	devs, err := t.st.Devices()
+	if err != nil {
+		return
 	}
+	if x := devs.FindKey(t.dev.Pub); x != nil {
+		*x = t.dev
+		_ = t.st.Save(devs)
+		return
+	}
+	_ = t.st.Save(devs.Put(t.dev))
 }
 
 // localTargets maps rescue applications to local session targets.

@@ -183,6 +183,9 @@ func (e *Env) localTrust(cmd *cobra.Command, f *localTrustFlags, addrs []string)
 			if k := devs.Find(id); k != nil {
 				return e.pinFunc(*k)(id, pub)
 			}
+			if k := devs.FindKey(pub); k != nil {
+				return e.pinFunc(*k)(id, pub) // local id -> backend id
+			}
 			if f.trustNew {
 				return nil
 			}
@@ -207,6 +210,7 @@ func (e *Env) localTrust(cmd *cobra.Command, f *localTrustFlags, addrs []string)
 		}
 		_ = ci.Session.Close()
 		name := ""
+		devs, _ = devs.Rebind(ci.Pub, ci.ID)
 		if k := devs.Find(ci.ID); k != nil {
 			name = k.Name
 		} else if f.name != "" && len(cands) == 1 {

@@ -53,27 +53,44 @@ type localWorld struct {
 	applied []localmode.Apply
 	minSeen []byte
 	status  state.DeviceState
+	host    *device.Server
 }
 
-func newLocalWorld(t *testing.T) *localWorld {
+func newLocalWorld(t *testing.T) *localWorld { return newLocalWorldAs(t, localTestDev, nil, 0, false) }
+
+// newLocalWorldAs is a device answering as id with key (nil: a new key) on
+// port (0: a free one). again keeps the config dir and the build root (the
+// same machine and build as the previous world).
+func newLocalWorldAs(t *testing.T, id string, key *identity.Keypair, port int, again bool) *localWorld {
 	t.Helper()
-	t.Setenv("ADMRL_CONFIG_DIR", t.TempDir())
+	if !again {
+		t.Setenv("ADMRL_CONFIG_DIR", t.TempDir())
+	}
 	e := &Env{}
 	st, err := e.localStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := st.NewRoot()
-	if err != nil {
+	var root localmode.Root
+	if again {
+		root, _, err = st.Root(st.Roots()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if root, err = st.NewRoot(); err != nil {
 		t.Fatal(err)
 	}
 	_, rk, _ := st.Root(root.KID)
-	w := &localWorld{t: t, st: st, root: root, rootK: rk, enabled: true,
-		status: state.DeviceState{DeviceID: localTestDev, Workload: &container.ContainerStatus{State: "RUNNING", ConfigurationName: "shop"}}}
-	w.devKey, _ = identity.Generate()
-	c, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	w.port = c.LocalAddr().(*net.UDPAddr).Port
-	c.Close()
+	w := &localWorld{t: t, st: st, root: root, rootK: rk, enabled: true, devKey: key, port: port,
+		status: state.DeviceState{DeviceID: id, Workload: &container.ContainerStatus{State: "RUNNING", ConfigurationName: "shop"}}}
+	if w.devKey == nil {
+		w.devKey, _ = identity.Generate()
+	}
+	if w.port == 0 {
+		c, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		w.port = c.LocalAddr().(*net.UDPAddr).Port
+		c.Close()
+	}
 
 	std, _ := identity.Generate()
 	ed, ml := std.Public().B64()
@@ -82,15 +99,16 @@ func newLocalWorld(t *testing.T) *localWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := device.Serve(context.Background(), device.Config{DeviceID: localTestDev, Key: w.devKey, Trust: tr.Store(), Signal: nopSig{},
+	host, err := device.Serve(context.Background(), device.Config{DeviceID: id, Key: w.devKey, Trust: tr.Store(), Signal: nopSig{},
 		Resolve: func(context.Context, device.ResolveRequest) (device.Binding, error) {
 			return nil, errors.New("no services")
 		}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.host = host
 	t.Cleanup(func() { host.Close() })
-	w.srv, err = local.NewServer(local.ServerConfig{DeviceID: localTestDev, Key: w.devKey, Root: local.Root(root), Port: uint16(w.port), // #nosec G115 -- test port
+	w.srv, err = local.NewServer(local.ServerConfig{DeviceID: id, Key: w.devKey, Root: local.Root(root), Port: uint16(w.port), // #nosec G115 -- test port
 		State: func() local.State {
 			w.mu.Lock()
 			defer w.mu.Unlock()

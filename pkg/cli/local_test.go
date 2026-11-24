@@ -456,3 +456,42 @@ func TestClaimSignsProofWithOrg(t *testing.T) {
 		t.Fatal("not marked claimed")
 	}
 }
+
+// A device trusted before its first online boot is saved under its local id;
+// after it got its backend id, the pinned key carries the saved name over,
+// and claim refuses only while the device still has no backend id (D5.3).
+func TestLocalIDBecomesBackendID(t *testing.T) {
+	key, _ := identity.Generate()
+	pub := key.Public()
+	lid := localmode.LocalDeviceID(pub.Ed25519, pub.MLDSA65)
+	w := newLocalWorldAs(t, lid, key, 0, false)
+	w.trust(t)
+	devs, _ := w.st.Devices()
+	if len(devs) != 1 || devs[0].ID != lid {
+		t.Fatalf("saved %+v, want the local id", devs)
+	}
+	// Claim before the first online boot: refused with what to do.
+	code, _, errs := cli(t, "claim", "--api", "http://127.0.0.1:1", "--org", "org-1", "--root", w.root.KID, "--no-login")
+	if code == 0 || !strings.Contains(errs, "has not been online yet") {
+		t.Fatalf("claim of a never-online device: %d %q", code, errs)
+	}
+	// First online boot: same key, backend id, same port.
+	port := w.port
+	w.host.Close()
+	w2 := newLocalWorldAs(t, localTestDev, key, port, true)
+	code, out, errs := cli(t, "local", "status", "lab-1", "-o", "json")
+	if code != 0 || !strings.Contains(out, localTestDev) {
+		t.Fatalf("status after the first online boot: %d %q %q", code, out, errs)
+	}
+	devs, _ = w2.st.Devices()
+	if len(devs) != 1 || devs[0].ID != localTestDev || devs[0].Name != "lab-1" {
+		t.Fatalf("saved %+v, want lab-1 under the backend id", devs)
+	}
+	// Another key under the saved name is still refused.
+	other, _ := identity.Generate()
+	w2.host.Close()
+	newLocalWorldAs(t, localTestDev, other, port, true)
+	if code, _, errs := cli(t, "local", "status", "lab-1"); code == 0 || !strings.Contains(errs, "key of lab-1 changed") {
+		t.Fatalf("changed key: %d %q", code, errs)
+	}
+}

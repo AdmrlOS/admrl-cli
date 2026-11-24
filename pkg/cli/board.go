@@ -15,6 +15,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/qdynamicsco/admrl-cli/internal/build"
+	"github.com/qdynamicsco/admrl-cli/internal/localstore"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
 	"github.com/qdynamicsco/admrl-core/api/localmode"
 	"github.com/qdynamicsco/admrl-core/api/mediaindex"
@@ -573,9 +574,21 @@ func (e *Env) claim(cmd *cobra.Command, f *claimFlags, args []string) error {
 	}
 	type target struct{ id, name string }
 	var ts []target
+	// A device that was never online is saved under its local id: ask it
+	// for its id now (its first online boot gave it the backend id).
+	refresh := func(d *localstore.Device) string {
+		if !localmode.IsLocalDeviceID(d.ID) {
+			return d.ID
+		}
+		t := &localTarget{e: e, st: st, dev: *d}
+		if s, _, err := t.dial(ctx); err == nil {
+			_ = s.Close()
+		}
+		return t.dev.ID
+	}
 	for _, a := range args {
 		if d := devs.Find(a); d != nil {
-			ts = append(ts, target{d.ID, d.Name})
+			ts = append(ts, target{refresh(d), d.Name})
 		} else if uuidRe.MatchString(a) {
 			ts = append(ts, target{strings.ToLower(a), ""})
 		} else {
@@ -585,7 +598,7 @@ func (e *Env) claim(cmd *cobra.Command, f *claimFlags, args []string) error {
 	if len(args) == 0 {
 		for _, d := range devs {
 			if d.RootKID == root.KID && !d.Claimed {
-				ts = append(ts, target{d.ID, d.Name})
+				ts = append(ts, target{refresh(&d), d.Name})
 			}
 		}
 	}
@@ -595,11 +608,24 @@ func (e *Env) claim(cmd *cobra.Command, f *claimFlags, args []string) error {
 	if f.name != "" && len(ts) != 1 {
 		return usageErr("--name is for one device")
 	}
+	bad := 0
+	online := ts[:0]
+	for _, t := range ts {
+		if localmode.IsLocalDeviceID(t.id) {
+			bad++
+			fmt.Fprintf(e.stderr, "%s: %s: has not been online yet: connect it to the internet once (it keeps running as it is), then claim\n", e.name(), nameOr(t))
+			continue
+		}
+		online = append(online, t)
+	}
+	if len(online) == 0 {
+		return errSilent{code: 1}
+	}
+	ts = online
 	c, err := e.docClient(&f.df)
 	if err != nil {
 		return err
 	}
-	bad := 0
 	for _, t := range ts {
 		name := t.name
 		if f.name != "" {
@@ -619,10 +645,11 @@ func (e *Env) claim(cmd *cobra.Command, f *claimFlags, args []string) error {
 			}
 			continue
 		}
-		if d := devs.Find(t.id); d != nil {
-			d.Claimed = true
-			devs = devs.Put(*d)
-			_ = st.Save(devs)
+		if devs, err = st.Devices(); err == nil { // refresh may have saved new ids
+			if d := devs.Find(t.id); d != nil {
+				d.Claimed = true
+				_ = st.Save(devs)
+			}
 		}
 		fmt.Fprintf(e.stdout, "%s  claimed (its workload keeps running; the CLI now uses the cloud for it)\n", nameOr(t))
 	}

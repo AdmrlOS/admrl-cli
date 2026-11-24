@@ -96,7 +96,7 @@ type Index struct {
 	// Admiral board on a shared family image, for the release in System
 	// (Addendum D2.2). Set for such boards; a build with board.dts fetches
 	// its own build board's artifact instead (localmode.Revision).
-	BoardArtifact json.RawMessage `json:"board_artifact,omitempty"`
+	BoardArtifact json.RawMessage `json:"board_artifact,omitempty" swaggertype:"object"`
 	// BoardSDK is the release-signed DT SDK of the release (family images
 	// only), for `admrl board check` and build-board compiles: the same
 	// tarball the board-compiler and board-signer run.

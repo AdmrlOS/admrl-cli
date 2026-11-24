@@ -79,7 +79,7 @@ type BuildSpec struct {
 // BoardFiles is the board of an IMG build: updates.BoardArtifact JSON plus
 // its DTB and boot signature as files in /in.
 type BoardFiles struct {
-	Artifact      json.RawMessage `json:"artifact"`
+	Artifact      json.RawMessage `json:"artifact" swaggertype:"object"`
 	DTB           File            `json:"dtb"`
 	BootSignature *File           `json:"boot_signature,omitempty"`
 }

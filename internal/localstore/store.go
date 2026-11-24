@@ -218,6 +218,28 @@ func (d Devices) Find(arg string) *Device {
 	return nil
 }
 
+// FindKey is the saved device with this identity key (the pin), or nil.
+func (d Devices) FindKey(pub identity.PublicKey) *Device {
+	for i := range d {
+		if d[i].Pub.Equal(pub) {
+			return &d[i]
+		}
+	}
+	return nil
+}
+
+// Rebind gives the device pinned to pub the id dev (a never-online device's
+// local id becomes its backend id after the first online boot; Addendum
+// D5.3) and reports whether it changed.
+func (d Devices) Rebind(pub identity.PublicKey, dev string) (Devices, bool) {
+	x := d.FindKey(pub)
+	if x == nil || x.ID == dev {
+		return d, false
+	}
+	x.ID = dev
+	return d, true
+}
+
 // Put adds or replaces (by id) a device.
 func (d Devices) Put(x Device) Devices {
 	for i := range d {

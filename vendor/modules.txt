@@ -199,7 +199,7 @@ github.com/pion/turn/v5/internal/client
 github.com/pion/turn/v5/internal/ipnet
 github.com/pion/turn/v5/internal/proto
 github.com/pion/turn/v5/internal/server
-# github.com/qdynamicsco/admrl-core v0.1.8
+# github.com/qdynamicsco/admrl-core v0.1.10
 ## explicit; go 1.24.6
 github.com/qdynamicsco/admrl-core/api/container
 github.com/qdynamicsco/admrl-core/api/desired
