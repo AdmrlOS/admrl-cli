@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -493,5 +494,63 @@ func TestLocalIDBecomesBackendID(t *testing.T) {
 	newLocalWorldAs(t, localTestDev, other, port, true)
 	if code, _, errs := cli(t, "local", "status", "lab-1"); code == 0 || !strings.Contains(errs, "key of lab-1 changed") {
 		t.Fatalf("changed key: %d %q", code, errs)
+	}
+}
+
+// board try --board on a claimed device runs through the cloud: board try is
+// a local-first command without the login store opened up front, so the
+// cloud path opens it (a nil store panicked on the Orin Nano lab run).
+func TestBoardTryCloud(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ADMRL_CONFIG_DIR", dir)
+	pt, tt := revisionPoll, tryPoll
+	revisionPoll, tryPoll = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { revisionPoll, tryPoll = pt, tt })
+	const dev, board = "0c7b1b50-bda5-4b39-9261-3f7b9b785256", "c-3a204815-32cc-4db7-81f0-259a08e439c4"
+	var mu sync.Mutex
+	var upload map[string]any
+	tried, polls := false, 0
+	api := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/cli/whoami":
+			reply(rw, 200, "ok", map[string]any{"user_id": "u1", "expires_at": time.Now().Add(time.Hour)})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/boards/"+board+"/revisions":
+			_ = json.NewDecoder(r.Body).Decode(&upload)
+			reply(rw, 200, "ok", map[string]any{"revisions": []map[string]any{{"revision": 1}, {"revision": 2}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/boards/"+board:
+			polls++
+			st := "validating"
+			if polls > 1 {
+				st = "ready"
+			}
+			reply(rw, 200, "ok", map[string]any{"revisions": []map[string]any{{"revision": 1, "status": "ready"}, {"revision": 2, "status": st}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/boards/"+board+"/revisions/2/try":
+			var b map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			tried = b["device_id"] == dev
+			reply(rw, 200, "ok", nil)
+		case r.URL.Path == "/v1/devices/"+dev+"/state":
+			bt := map[string]any{"revision": 2, "outcome": "pending"}
+			if tried {
+				bt["outcome"] = "committed"
+			}
+			reply(rw, 200, "ok", map[string]any{"boardTry": bt})
+		default:
+			reply(rw, 404, "no", nil)
+		}
+	}))
+	t.Cleanup(api.Close)
+	_ = os.WriteFile(filepath.Join(dir, "credentials.json"), []byte(fmt.Sprintf(`{"api":%q,"token":"admrl_cli_t","user_id":"u1","expires_at":%q}`, api.URL, time.Now().Add(time.Hour).Format(time.RFC3339))), 0o600)
+	t.Chdir(t.TempDir())
+	_ = os.WriteFile("admiral.yaml", []byte("board:\n  base: nvidia-orin-nano-super-devkit\n  dts: ./carrier.dts\n"), 0o600)
+	_ = os.WriteFile("carrier.dts", []byte("/dts-v1/;\n/ { model = \"lab\"; };\n"), 0o600)
+	code, out, errs := cli(t, "board", "try", dev, "--board", board, "--api", api.URL, "--org", "org-1")
+	if code != 0 || !tried {
+		t.Fatalf("board try: %d %q %q tried=%v", code, out, errs, tried)
+	}
+	if upload["dev"] != true || fmt.Sprint(upload["devices"]) != "["+dev+"]" || upload["top_level"] != "carrier.dts" {
+		t.Fatalf("upload %v", upload)
 	}
 }

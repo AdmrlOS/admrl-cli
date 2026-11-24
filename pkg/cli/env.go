@@ -100,8 +100,13 @@ func (e *Env) login(ctx context.Context, apiFlag, orgFlag string, noBrowser bool
 	return nil
 }
 
-// client returns an API client with the stored, unexpired login.
+// client returns an API client with the stored, unexpired login. A command
+// that is local-first (annNoStore: board try/promote) opens the store only
+// when it turns out to need the login.
 func (e *Env) client(apiFlag string) (*api.Client, error) {
+	if err := e.needStore(); err != nil {
+		return nil, err
+	}
 	saved, err := e.store.Load()
 	if err != nil {
 		return nil, err
