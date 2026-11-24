@@ -368,9 +368,24 @@ func (e *Env) boardTryCloud(ctx context.Context, f *boardFlags, cfg *build.Confi
 		case <-time.After(revisionPoll):
 		}
 	}
+	// Ready means validated on the first base release; the artifact for the
+	// release this device runs may still be compiling (catch-up), so a
+	// board_artifact_pending answer waits like validation does.
 	tb, _ := json.Marshal(map[string]string{"device_id": id})
-	if _, err := c.Raw(ctx, &api.Request{Method: http.MethodPost, Path: fmt.Sprintf("%s/revisions/%d/try", bp, rev), Body: tb}); err != nil {
-		return docAPIError(err, "send the board try")
+	for {
+		_, err := c.Raw(ctx, &api.Request{Method: http.MethodPost, Path: fmt.Sprintf("%s/revisions/%d/try", bp, rev), Body: tb})
+		var ae *api.Error
+		if err == nil {
+			break
+		}
+		if !errors.As(err, &ae) || ae.Code != "board_artifact_pending" || time.Now().After(deadline) {
+			return docAPIError(err, "send the board try")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(revisionPoll):
+		}
 	}
 	fmt.Fprintf(e.stderr, "board: %s is trial-booting revision %d (it restarts, then keeps the board or falls back)\n", arg, rev)
 	deadline = time.Now().Add(tryTimeout)

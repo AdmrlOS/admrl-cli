@@ -175,7 +175,7 @@ func ParseError(status int, raw []byte) *Error {
 		if d, ok := m["data"].(map[string]any); ok {
 			e.Data = d
 			if e.Code == "" {
-				e.Code = firstString(d, "error", "code")
+				e.Code = firstString(d, "error", "code", "reason") // reason: the board routes
 			}
 			if e.Detail == "" {
 				e.Detail = firstString(d, "detail")

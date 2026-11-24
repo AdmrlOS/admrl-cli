@@ -509,7 +509,7 @@ func TestBoardTryCloud(t *testing.T) {
 	const dev, board = "0c7b1b50-bda5-4b39-9261-3f7b9b785256", "c-3a204815-32cc-4db7-81f0-259a08e439c4"
 	var mu sync.Mutex
 	var upload map[string]any
-	tried, polls := false, 0
+	tried, polls, pending := false, 0, 2
 	api := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -527,6 +527,12 @@ func TestBoardTryCloud(t *testing.T) {
 			}
 			reply(rw, 200, "ok", map[string]any{"revisions": []map[string]any{{"revision": 1, "status": "ready"}, {"revision": 2, "status": st}}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/boards/"+board+"/revisions/2/try":
+			if pending > 0 { // the device's release is still compiling
+				pending--
+				reply(rw, http.StatusConflict, "no signed dev artifact for the release this device runs yet",
+					map[string]string{"reason": "board_artifact_pending", "detail": "no signed dev artifact for the release this device runs yet"})
+				return
+			}
 			var b map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&b)
 			tried = b["device_id"] == dev
@@ -547,8 +553,8 @@ func TestBoardTryCloud(t *testing.T) {
 	_ = os.WriteFile("admiral.yaml", []byte("board:\n  base: nvidia-orin-nano-super-devkit\n  dts: ./carrier.dts\n"), 0o600)
 	_ = os.WriteFile("carrier.dts", []byte("/dts-v1/;\n/ { model = \"lab\"; };\n"), 0o600)
 	code, out, errs := cli(t, "board", "try", dev, "--board", board, "--api", api.URL, "--org", "org-1")
-	if code != 0 || !tried {
-		t.Fatalf("board try: %d %q %q tried=%v", code, out, errs, tried)
+	if code != 0 || !tried || pending != 0 {
+		t.Fatalf("board try: %d %q %q tried=%v pending=%d", code, out, errs, tried, pending)
 	}
 	if upload["dev"] != true || fmt.Sprint(upload["devices"]) != "["+dev+"]" || upload["top_level"] != "carrier.dts" {
 		t.Fatalf("upload %v", upload)
