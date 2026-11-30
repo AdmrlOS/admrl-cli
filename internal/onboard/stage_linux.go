@@ -29,6 +29,9 @@ const (
 	// differ while their sizes are usually equal: a partial is resumed
 	// only when this file names the same download.
 	InstallerSumName = InstallerName + ".sha256"
+	// CaptureName and KitName are the in-place capture and restore kit.
+	CaptureName = "capture.tar"
+	KitName     = "kit.tar"
 )
 
 // StageFile is an extra file to stage next to the installer. capture and
@@ -138,6 +141,67 @@ type Stager struct {
 	Download BuildDownload
 	Extra    []StageFile
 	Progress func(done, total int64)
+	// MapHead, when > 0, is the start of main on a steered in-place Jetson
+	// onboard (14b): the map is then placed at or above
+	// TegraStagedFloor(MapHead, capture unpacked bytes) while the caller
+	// still holds the ballast below it (writeMapAbove). 0 (x86, unsteered)
+	// writes the map as before.
+	MapHead int64
+	// fetched is set by FetchInstaller: Stage then takes the installer as
+	// downloaded (in place it resumes a complete file; on a raw device it
+	// skips the download) and still reads every file back before the map
+	// is accepted.
+	fetched bool
+}
+
+// FetchInstaller downloads and checks the installer only, without the map
+// (the Jetson path reads the media before the capture, design 4.1). The
+// result names where the ISO is, for Handoff.Media; Stage completes it.
+func (s *Stager) FetchInstaller(ctx context.Context) (*Staged, error) {
+	if s.HTTP == nil {
+		s.HTTP = &http.Client{}
+	}
+	h, r := s.Host, s.Report
+	size := s.Download.Size
+	if d := r.StageDisk; d != nil {
+		f, err := os.OpenFile(h.P(d.Path), os.O_RDWR|os.O_EXCL, 0) // #nosec G304 -- the --stage device; O_EXCL fails while it is mounted
+		if err != nil {
+			return nil, fmt.Errorf("open --stage %s: %w", d.Path, err)
+		}
+		defer f.Close()
+		if need := 2*StageAlign + alignUp(size, StageAlign); d.Bytes < need {
+			return nil, fmt.Errorf("--stage %s is too small (%s, needs %s)", d.Path, HumanBytes(d.Bytes), HumanBytes(need))
+		}
+		if err := Fetch(ctx, s.HTTP, s.Download.URL, size, s.Download.SHA256, offsetRW{f, StageAlign}, 0, s.Progress); err != nil {
+			return nil, fmt.Errorf("download the installer: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			return nil, fmt.Errorf("sync %s: %w", d.Path, err)
+		}
+		s.fetched = true
+		return &Staged{InstallerPath: d.Path, InstallerOffset: StageAlign, InstallerSize: size}, nil
+	}
+	if r.StagePart == nil || r.Target == nil {
+		return nil, errors.New("no staging target (preflight did not pass)")
+	}
+	dir := h.P(r.StageDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create %s: %w", r.StageDir, err)
+	}
+	isoPath := filepath.Join(dir, InstallerName)
+	f, err := os.OpenFile(isoPath, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- fixed name under the stage directory
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", isoPath, err)
+	}
+	defer f.Close()
+	if err := s.fetchInstaller(ctx, f, dir); err != nil {
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		return nil, fmt.Errorf("sync %s: %w", isoPath, err)
+	}
+	s.fetched = true
+	return &Staged{InstallerPath: isoPath, InstallerSize: size}, nil
 }
 
 // Staged is the result of a successful Stage.
@@ -326,7 +390,12 @@ func (s *Stager) stageInPlace(ctx context.Context) (*Staged, error) {
 	if err != nil {
 		return nil, err
 	}
-	ext, err := writeMapFile(filepath.Join(dir, MapName), mb, r.StagePart.Start)
+	var ext Extent
+	if s.MapHead > 0 {
+		ext, err = writeMapAbove(filepath.Join(dir, MapName), mb, r.StagePart.Start, TegraStagedFloor(s.MapHead, m.CaptureUnpackedBytes))
+	} else {
+		ext, err = writeMapFile(filepath.Join(dir, MapName), mb, r.StagePart.Start)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +408,7 @@ func (s *Stager) stageInPlace(ctx context.Context) (*Staged, error) {
 		_ = d.Close()
 	}
 	return &Staged{Map: m, MapBytes: mb, MapOffset: ext.Offset, MapLength: ext.Length, DiskPath: r.Target.Path,
-		InstallerPath: isoPath, InstallerSize: size, Cmdline: KernelCmdline(ext.Offset, ext.Length, mb)}, nil
+		InstallerPath: isoPath, InstallerSize: size, Cmdline: KernelCmdlineFor(r.Tegra, ext.Offset, ext.Length, mb)}, nil
 }
 
 // fetchInstaller downloads the installer into f (installer.iso in dir),
@@ -411,6 +480,104 @@ func writeMapFile(path string, mb []byte, partStart int64) (Extent, error) {
 
 var errFragmented = errors.New("fragmented")
 
+// Map placement above a floor (writeMapAbove): each try preallocates
+// mapReserve (one large request, which ext4 and xfs serve from large free
+// space rather than the small free fragments a 4 KiB file gets) and keeps
+// a try that lands low as ballast, so the next cannot reuse it.
+const (
+	mapReserve    = 8 * MiB
+	mapPlaceTries = 16
+)
+
+// mapFiemap is Fiemap for writeMapAbove (a test seam).
+var mapFiemap = Fiemap
+
+// writeMapAbove writes the map as one extent starting at or above disk
+// byte floor (a steered in-place Jetson onboard: ballast below the floor
+// is still held). A try that lands low is renamed to a ballast file and
+// held until the map is placed; all of them are deleted before it returns.
+func writeMapAbove(path string, mb []byte, partStart, floor int64) (_ Extent, rerr error) {
+	var held []string
+	defer func() {
+		for _, p := range held {
+			_ = os.Remove(p)
+		}
+		// No non-success return leaves an onboard.map behind.
+		if rerr != nil {
+			_ = os.Remove(path)
+		}
+	}()
+	lowest := int64(-1)
+	for attempt := 0; attempt < mapPlaceTries; attempt++ {
+		_ = os.Remove(path)
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- fixed name under the stage directory
+		if err != nil {
+			return Extent{}, fmt.Errorf("create %s: %w", path, err)
+		}
+		ext, err := func() (Extent, error) {
+			defer f.Close()
+			// Best effort: without room for the reservation the map is
+			// written as it comes and still checked below.
+			_ = unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_KEEP_SIZE, 0, mapReserve) // #nosec G115 -- fd fits int
+			if _, err := f.WriteAt(mb, 0); err != nil {
+				return Extent{}, fmt.Errorf("write %s: %w", path, err)
+			}
+			if err := f.Sync(); err != nil {
+				return Extent{}, fmt.Errorf("sync %s: %w", path, err)
+			}
+			fe, err := mapFiemap(f)
+			if err != nil {
+				return Extent{}, fmt.Errorf("map file: %w", err)
+			}
+			exts, err := DiskExtents(fe, int64(len(mb)), partStart)
+			if err != nil {
+				return Extent{}, fmt.Errorf("map file: %w", err)
+			}
+			if len(exts) != 1 {
+				return Extent{}, errFragmented
+			}
+			ext := Extent{Offset: exts[0].Offset, Length: int64(len(mb))}
+			if ext.Offset < floor {
+				if lowest < 0 || ext.Offset < lowest {
+					lowest = ext.Offset
+				}
+				return ext, errMapLow
+			}
+			// Free the reservation past the end of the map.
+			if err := f.Truncate(int64(len(mb))); err != nil {
+				return Extent{}, fmt.Errorf("truncate %s: %w", path, err)
+			}
+			if err := f.Sync(); err != nil {
+				return Extent{}, fmt.Errorf("sync %s: %w", path, err)
+			}
+			return ext, nil
+		}()
+		switch {
+		case errors.Is(err, errMapLow), errors.Is(err, errFragmented):
+			// Hold this allocation so the next try gets other blocks.
+			h := filepath.Join(filepath.Dir(path), fmt.Sprintf("%smap-%02d", BallastPrefix, attempt))
+			if rerr := os.Rename(path, h); rerr != nil {
+				return Extent{}, fmt.Errorf("hold a low map allocation: %w", rerr)
+			}
+			held = append(held, h)
+			continue
+		case err != nil:
+			return Extent{}, err
+		}
+		return ext, nil
+	}
+	_ = os.Remove(path)
+	return Extent{}, fmt.Errorf("%w (%d tries, the lowest at byte %d; Admiral's partitions and main need everything below byte %d, %s). "+
+		"Free space on the disk, then run a new onboard command from the dashboard, or stage on a spare disk with --stage <disk>",
+		ErrMapLow, mapPlaceTries, lowest, floor, HumanBytes(floor))
+}
+
+// errMapLow is one writeMapAbove try below the floor.
+var errMapLow = errors.New("map below the floor")
+
+// ErrMapLow is returned when the map cannot be placed above the floor.
+var ErrMapLow = errors.New("the onboard map could not be written above Admiral's partitions and main")
+
 func checkMapOnDisk(disk io.ReaderAt, ext Extent, mb []byte) error {
 	got := make([]byte, ext.Length)
 	if _, err := disk.ReadAt(got, ext.Offset); err != nil {
@@ -449,8 +616,10 @@ func (s *Stager) stageRaw(ctx context.Context) (*Staged, error) {
 	if need := 2*StageAlign + alignUp(size, StageAlign); d.Bytes < need {
 		return nil, fmt.Errorf("--stage %s is too small (%s, needs %s)", d.Path, HumanBytes(d.Bytes), HumanBytes(need))
 	}
-	if err := Fetch(ctx, s.HTTP, s.Download.URL, size, s.Download.SHA256, offsetRW{f, StageAlign}, 0, s.Progress); err != nil {
-		return nil, fmt.Errorf("download the installer: %w", err)
+	if !s.fetched {
+		if err := Fetch(ctx, s.HTTP, s.Download.URL, size, s.Download.SHA256, offsetRW{f, StageAlign}, 0, s.Progress); err != nil {
+			return nil, fmt.Errorf("download the installer: %w", err)
+		}
 	}
 	files := []File{{Name: FileInstaller, Size: size, SHA256: s.Download.SHA256,
 		Extents: []Extent{{Offset: StageAlign, Length: alignUp(size, Block)}}}}
@@ -513,7 +682,7 @@ func (s *Stager) stageRaw(ctx context.Context) (*Staged, error) {
 		return nil, fmt.Errorf("verify the map on %s: %w", d.Path, err)
 	}
 	return &Staged{Map: m, MapBytes: mb, MapOffset: 0, MapLength: ext.Length, DiskPath: d.Path,
-		InstallerPath: d.Path, InstallerOffset: StageAlign, InstallerSize: size, Cmdline: KernelCmdline(0, ext.Length, mb)}, nil
+		InstallerPath: d.Path, InstallerOffset: StageAlign, InstallerSize: size, Cmdline: KernelCmdlineFor(r.Tegra, 0, ext.Length, mb)}, nil
 }
 
 func copyHash(w io.WriterAt, r io.Reader) (string, int64, error) {

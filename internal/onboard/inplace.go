@@ -52,7 +52,7 @@ func HeadBytes(bootBytes int64) int64 {
 // installer ISO is downloaded: the board's build default (x86-nvidia builds
 // use 1 GiB slots).
 func EstimatedBootBytes(board string) int64 {
-	if board == BoardX86Nvidia {
+	if board == BoardX86Nvidia || board == BoardTegra234 {
 		return LargeBootBytes
 	}
 	return DefaultBootBytes

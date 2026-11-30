@@ -25,8 +25,8 @@ import (
 
 // Staged file names of the capture under the stage directory.
 const (
-	captureFileName = "capture.tar"
-	kitFileName     = "kit.tar"
+	captureFileName = onboard.CaptureName
+	kitFileName     = onboard.KitName
 )
 
 // Seams for tests.
@@ -75,8 +75,12 @@ func (r *onboardRun) captureAllowed() error {
 
 // captureOptions are the layer writer's options from the flags.
 func (r *onboardRun) captureOptions() onboard.CaptureOptions {
-	return onboard.CaptureOptions{Root: r.h.P("/"), Include: r.f.include, Exclude: r.f.exclude, Hostname: r.rep.Host.Hostname, TTY: r.f.tty,
+	o := onboard.CaptureOptions{Root: r.h.P("/"), Include: r.f.include, Exclude: r.f.exclude, Hostname: r.rep.Host.Hostname, TTY: r.f.tty,
 		IncludeSparse: r.f.includeSparse}
+	if r.media != nil {
+		o.TegraLibs = r.media.DriverLibraries
+	}
+	return o
 }
 
 // collectKit reads the restore kit facts (read-only; also on --dry-run).
@@ -220,9 +224,13 @@ func (r *onboardRun) writeCapture(ctx context.Context, dl onboard.BuildDownload)
 		r.dropCapture()
 		return nil, fmt.Errorf("restore kit: %w", err)
 	}
-	// The installer download needs the ballast's space; where it lands does not matter.
-	r.steer.Remove()
-	r.steer = nil
+	// The installer download needs the ballast's space; where it lands does
+	// not matter. On a Jetson the installer is already above the floor and
+	// the ballast stays until the map is written (14b).
+	if !r.rep.Tegra {
+		r.steer.Remove()
+		r.steer = nil
+	}
 	files := []onboard.StageFile{{Name: onboard.FileCapture, Path: capPath, UnpackedBytes: r.captureRes.UnpackedBytes}, {Name: onboard.FileKit, Path: kitPath}}
 	if steered {
 		if err := onboard.CheckStagedCapture(files, r.rep.StagePart.Start, r.steerHead()); err != nil {

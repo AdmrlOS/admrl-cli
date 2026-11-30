@@ -125,6 +125,17 @@ type Kit struct {
 	Adjustments []KitAdjustment `json:"adjustments,omitempty"`
 	Excluded    []string        `json:"excluded,omitempty"`
 	Systemd     bool            `json:"systemd"`
+	// Firmware is set on Jetson captures only (nil elsewhere, so x86 kits
+	// stay byte-identical; admrl-core onboard.Kit.Firmware).
+	Firmware *KitFirmware `json:"firmware,omitempty"`
+}
+
+// KitFirmware is the boot firmware the captured OS ran on (admrl-core
+// onboard.Firmware).
+type KitFirmware struct {
+	Platform    string `json:"platform"`    // PlatformTegra234
+	L4TRelease  string `json:"l4tRelease"`  // "39.2.1", from ESRTVersion
+	ESRTVersion uint32 `json:"esrtVersion"` // ESRT fw_version, e.g. 0x270201
 }
 
 // EncodeKit is kit.json: two-space indent and a trailing newline.
@@ -224,6 +235,14 @@ func (k *Kit) Validate() error {
 	}
 	if k.ESP != 0 && !byIndex[k.ESP] {
 		return fmt.Errorf("esp: partition %d not in the table", k.ESP)
+	}
+	if f := k.Firmware; f != nil {
+		if f.Platform != PlatformTegra234 || k.Arch != "arm64" {
+			return fmt.Errorf("firmware: platform %q on %s not supported", f.Platform, k.Arch)
+		}
+		if f.ESRTVersion == 0 || f.L4TRelease != L4TString(f.ESRTVersion) {
+			return fmt.Errorf("firmware: l4tRelease %q does not match esrtVersion %#x", f.L4TRelease, f.ESRTVersion)
+		}
 	}
 	for i, a := range k.Adjustments {
 		switch a.Kind {

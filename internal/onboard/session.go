@@ -64,6 +64,8 @@ type HostInfo struct {
 	Board     string `json:"board"`
 	Disk      string `json:"disk"`
 	Kernel    string `json:"kernel"`
+	// BoardID is the Admiral board id of a Jetson (--board); omitted on x86.
+	BoardID string `json:"board_id,omitempty"`
 }
 
 // Ref is an id and a name.
@@ -109,6 +111,10 @@ type BuildStatus struct {
 	BuildID  string         `json:"build_id"`
 	Status   string         `json:"status"`
 	Download *BuildDownload `json:"download,omitempty"`
+	// L4TRelease is the L4T release of an arm64 (Jetson) build ("39.2.1"),
+	// when the server says it; the CLI checks it against the boot firmware
+	// before anything is written.
+	L4TRelease string `json:"l4t_release,omitempty"`
 }
 
 // Session is a started onboard session.
@@ -169,10 +175,15 @@ func (s *Session) path(suffix string) string {
 	return "/v1/onboard/sessions/" + url.PathEscape(s.ID) + suffix
 }
 
-// RequestBuild asks for the installer build (idempotent).
-func (s *Session) RequestBuild(ctx context.Context, board, arch string) (*BuildStatus, error) {
+// RequestBuild asks for the installer build (idempotent). boardID is sent
+// as board_id only when set (Jetson boards).
+func (s *Session) RequestBuild(ctx context.Context, board, arch, boardID string) (*BuildStatus, error) {
 	var b BuildStatus
-	err := call(ctx, s.c, s.secret, http.MethodPost, s.path("/build"), map[string]string{"board": board, "arch": arch}, &b)
+	body := map[string]string{"board": board, "arch": arch}
+	if boardID != "" {
+		body["board_id"] = boardID
+	}
+	err := call(ctx, s.c, s.secret, http.MethodPost, s.path("/build"), body, &b)
 	return &b, err
 }
 

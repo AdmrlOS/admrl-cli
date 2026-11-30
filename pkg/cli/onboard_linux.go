@@ -56,6 +56,15 @@ type onboardRun struct {
 	// handedOff is set once the installer may start (kexec loaded or
 	// BootNext set): from then on it needs the staged capture files.
 	handedOff bool
+
+	// Jetson: the installer media read after its download (L4T release,
+	// driver libraries, boot slot size), and the stager that downloaded it.
+	media  *onboard.InstallerMedia
+	stager *onboard.Stager
+	// buildL4T is set when the build reply named the installer's L4T
+	// release and it was checked against the firmware before any write.
+	buildL4T     bool
+	buildRelease string
 }
 
 func (e *Env) onboard(ctx context.Context, f *onboardFlags) error {
@@ -85,7 +94,7 @@ func (r *onboardRun) run(ctx context.Context, c *api.Client) (err error) {
 			r.dropCapture()
 		}
 	}()
-	opts := onboardOptions(onboard.Options{Disk: r.f.disk, Stage: r.f.stage, Handoff: r.f.handoff})
+	opts := onboardOptions(onboard.Options{Disk: r.f.disk, Stage: r.f.stage, Handoff: r.f.handoff, BoardID: r.f.board})
 	// Ballast a killed run left would read as used space.
 	onboard.RemoveBallast(r.h.P(cmp.Or(opts.StageDir, onboard.DefaultStageDir)))
 	rep := onboard.Preflight(r.h, opts)
@@ -121,9 +130,13 @@ func (r *onboardRun) run(ctx context.Context, c *api.Client) (err error) {
 	}
 
 	board := rep.Host.Board
-	r.out("Requesting the installer build (%s, amd64).", board)
-	if _, err := sess.RequestBuild(ctx, board, "amd64"); err != nil {
-		return r.fail(r.apiErr(err, "request the installer build"))
+	arch := "amd64"
+	if rep.Tegra {
+		arch = "arm64"
+	}
+	r.out("Requesting the installer build (%s, %s).", board, arch)
+	if _, err := sess.RequestBuild(ctx, board, arch, rep.Host.BoardID); err != nil {
+		return r.fail(r.buildErr(err))
 	}
 	r.event(ctx, onboard.EventBuilding, 5, "installer build requested")
 	b, err := sess.WaitBuild(ctx, func(b *onboard.BuildStatus) { r.out("  build %s", b.Status) })
@@ -135,6 +148,12 @@ func (r *onboardRun) run(ctx context.Context, c *api.Client) (err error) {
 		return r.fail(errors.New("the installer build has no size or sha256; try again later"))
 	}
 	dl.SHA256 = strings.ToLower(dl.SHA256)
+	if rep.Tegra {
+		// Before any ballast, download or --stage write (also in a dry run).
+		if r.buildL4T, err = r.tegraBuildL4T(b); err != nil {
+			return r.fail(err)
+		}
+	}
 
 	have := int64(0)
 	if rep.StagePart != nil {
@@ -169,6 +188,13 @@ func (r *onboardRun) run(ctx context.Context, c *api.Client) (err error) {
 	}
 
 	var extra []onboard.StageFile
+	if rep.Tegra {
+		// The L4T check and the capture's driver library set come from the
+		// media: download it first (above Admiral's partitions in place).
+		if err := r.tegraMedia(ctx, dl); err != nil {
+			return r.fail(err)
+		}
+	}
 	if r.capture {
 		x, err := onboardCapture(r, ctx, dl)
 		if err != nil {
@@ -176,13 +202,19 @@ func (r *onboardRun) run(ctx context.Context, c *api.Client) (err error) {
 		}
 		extra = x
 	}
-	staged, err := r.stage(ctx, dl, extra)
-	if err != nil {
-		return r.fail(err)
-	}
+	var staged *onboard.Staged
 	head := onboard.AdmiralHeadBytes
-	if r.capture {
-		head = r.mainHead(ctx, staged)
+	if rep.Tegra {
+		if staged, head, err = r.tegraStage(ctx, dl, extra); err != nil {
+			return r.fail(err)
+		}
+	} else {
+		if staged, err = r.stage(ctx, dl, extra); err != nil {
+			return r.fail(err)
+		}
+		if r.capture {
+			head = r.mainHead(ctx, staged)
+		}
 	}
 	if err := onboard.CheckInPlaceCapture(staged.Map, head); err != nil {
 		return r.fail(err)
@@ -326,6 +358,20 @@ func (r *onboardRun) printPlan(dl onboard.BuildDownload) {
 		where = rep.StageDisk.Path
 	}
 	r.out("  Downloads the installer (%s) to %s, verifies it, then starts it with %s.", onboard.HumanBytes(dl.Size), where, handoffName(rep.Handoff))
+	if rep.Tegra {
+		r.out("  Jetson board %s, boot firmware L4T %s (never changed).", rep.Host.BoardID, onboard.L4TString(rep.ESRTVersion))
+		switch {
+		case r.buildL4T:
+			r.out("  The installer build is for L4T %s, which matches the firmware (checked); the media is checked again after the download.", r.buildRelease)
+		case r.f.dryRun:
+			r.out("  The installer build does not give a usable L4T release: a real run checks it against the firmware after the download (this dry run did not).")
+		default:
+			r.out("  The installer build does not give a usable L4T release: it is checked against the firmware after the download, before anything else is written.")
+		}
+		if rep.Handoff == onboard.HandoffKexec {
+			r.out("  After kexec the display stays dark until the installer restarts the board: follow the serial console or the dashboard.")
+		}
+	}
 	r.out("  Until the installer starts nothing else is changed; if it cannot find or verify its files,")
 	r.out("  the machine restarts into this system.")
 	if h := rep.Host.Hostname; h != "" {
@@ -382,9 +428,22 @@ func (r *onboardRun) confirm(ctx context.Context) (bool, error) {
 // ---- staging ----
 
 func (r *onboardRun) stage(ctx context.Context, dl onboard.BuildDownload, extra []onboard.StageFile) (*onboard.Staged, error) {
-	r.out("Downloading the installer (%s).", onboard.HumanBytes(dl.Size))
+	s := r.stager // the Jetson path downloaded the installer already
+	if s == nil {
+		r.out("Downloading the installer (%s).", onboard.HumanBytes(dl.Size))
+		s = r.newStager(ctx, dl, extra)
+	}
+	s.Extra = extra
+	st, err := s.Stage(ctx)
+	r.closeLine()
+	return st, err
+}
+
+// newStager is the stager of this run's download, with progress on the
+// terminal and as session events.
+func (r *onboardRun) newStager(ctx context.Context, dl onboard.BuildDownload, extra []onboard.StageFile) *onboard.Stager {
 	bucket, lastEvent := -1, time.Time{}
-	s := &onboard.Stager{Host: r.h, Report: r.rep, Session: r.sess.ID, Download: dl, HTTP: &http.Client{}, Extra: extra,
+	return &onboard.Stager{Host: r.h, Report: r.rep, Session: r.sess.ID, Download: dl, HTTP: &http.Client{}, Extra: extra,
 		Progress: func(done, total int64) {
 			pct := int(done * 100 / total)
 			if r.tty {
@@ -399,9 +458,6 @@ func (r *onboardRun) stage(ctx context.Context, dl onboard.BuildDownload, extra 
 				r.progress(ctx, onboard.EventBuilding, 10+pct*75/100, fmt.Sprintf("downloading the installer, %d%%", pct))
 			}
 		}}
-	st, err := s.Stage(ctx)
-	r.closeLine()
-	return st, err
 }
 
 // ---- handoff ----

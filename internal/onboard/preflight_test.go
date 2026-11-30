@@ -75,7 +75,7 @@ func TestPreflightRefusals(t *testing.T) {
 		want string
 	}{
 		{"not root", func(m *onboardtest.Machine) { m.Euid = 1000 }, onboard.Options{}, "run as root"},
-		{"arm64", func(m *onboardtest.Machine) { m.Arch = "arm64" }, onboard.Options{}, "arm64 machines cannot be onboarded yet"},
+		{"arm64", func(m *onboardtest.Machine) { m.Arch = "arm64" }, onboard.Options{}, "this arm64 machine is not a supported Jetson Orin"},
 		{"bios", func(m *onboardtest.Machine) { m.Remove("/sys/firmware/efi") }, onboard.Options{}, "did not boot with UEFI"},
 		{"secure boot", func(m *onboardtest.Machine) {
 			m.Write("/sys/firmware/efi/efivars/SecureBoot-"+onboard.EFIGlobalGUID, "\x06\x00\x00\x00\x01")

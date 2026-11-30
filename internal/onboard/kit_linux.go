@@ -218,6 +218,12 @@ func (c *KitCollector) Collect(ctx context.Context, opts CaptureOptions) (*KitBu
 	if err := c.firmware(&k, &warn); err != nil {
 		return nil, warn, err
 	}
+	if rep.Tegra {
+		if rep.ESRTVersion == 0 {
+			return nil, warn, errors.New("kit: the boot firmware's ESRT version is unknown")
+		}
+		k.Firmware = KitFirmwareFor(rep.ESRTVersion)
+	}
 	b := NewKitBuilder(k, espDir)
 	b.SetInclude(opts.Include)
 	for _, x := range opts.Exclude {

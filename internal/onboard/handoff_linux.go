@@ -22,7 +22,14 @@ import (
 // Files the handoff takes from the installer ISO.
 const (
 	isoKernel = "bzImage"
-	isoInitrd = "rootfs.cpio"
+	// isoKernelArm64 is the kernel of the arm64 (Tegra) installer media.
+	isoKernelArm64 = "Image"
+	isoInitrd      = "rootfs.cpio"
+	// isoLoaderArm64 is the arm64 media's standalone GRUB; it becomes
+	// grubaa64.efi of the BootNext loader directory.
+	isoLoaderArm64 = "EFI/BOOT/BOOTAA64.EFI"
+	// loaderArm64 is the staged GRUB of the arm64 BootNext handoff.
+	loaderArm64 = "grubaa64.efi"
 	// WorkDir holds the mount point and the extracted kernel and initramfs
 	// (tmpfs on systemd distributions).
 	WorkDir = "/run/admrl-onboard"
@@ -30,7 +37,24 @@ const (
 	ESPDir = "EFI/admrl-onboard"
 	// BootDescription is the description of the one-shot boot entry.
 	BootDescription = "Admiral onboard"
+	// GRUBTriesVar counts the arm64 loader's boots of the installer
+	// (0..3, BSP standalone GRUB config).
+	GRUBTriesVar = "admrl_onboard_tries"
+	// GRUBCmdlineVar holds the installer cmdline in onboard.cfg.
+	GRUBCmdlineVar = "admrl_onboard_cmdline"
 )
+
+// arm64 reports whether the handoff boots the arm64 installer media
+// (Image, and BootNext through the staged GRUB).
+func (x *Handoff) arm64() bool { return x.Host != nil && x.Host.GOARCH == "arm64" }
+
+// kernelName is the kernel's file name in the media.
+func (x *Handoff) kernelName() string {
+	if x.arm64() {
+		return isoKernelArm64
+	}
+	return isoKernel
+}
 
 const fsImmutableFL = 0x00000010 // FS_IMMUTABLE_FL
 
@@ -84,9 +108,12 @@ func runError(name string, args []string, err error, out []byte) error {
 
 // Boot is what the handoff boots.
 type Boot struct {
-	Kernel  string // extracted bzImage
+	Kernel  string // extracted bzImage (Image on arm64)
 	Initrd  string // extracted rootfs.cpio
 	Cmdline string
+	// Loader is the extracted standalone GRUB of the arm64 media ("" on
+	// x86): the BootNext entry starts it.
+	Loader string
 }
 
 // A loop device mounted for a squashfs clears itself asynchronously after
@@ -171,10 +198,22 @@ func (x *Handoff) Extract(ctx context.Context, st *Staged) (b *Boot, err error) 
 			b, err = nil, errors.Join(err, uerr)
 		}
 	}()
-	b = &Boot{Kernel: filepath.Join(work, isoKernel), Initrd: filepath.Join(work, isoInitrd), Cmdline: st.Cmdline}
-	for _, n := range []string{isoKernel, isoInitrd} {
+	b = &Boot{Kernel: filepath.Join(work, x.kernelName()), Initrd: filepath.Join(work, isoInitrd), Cmdline: st.Cmdline}
+	for _, n := range []string{x.kernelName(), isoInitrd} {
 		if err := copyFile(filepath.Join(mnt, n), filepath.Join(work, n)); err != nil {
 			return nil, fmt.Errorf("take %s from the installer ISO: %w", n, err)
+		}
+	}
+	if x.arm64() {
+		// The loader is needed only for a BootNext handoff; kexec does not
+		// use it, so media without it still start by kexec.
+		b.Loader = filepath.Join(work, loaderArm64)
+		src := filepath.Join(mnt, filepath.FromSlash(isoLoaderArm64))
+		if _, err := os.Stat(src); err != nil {
+			src = filepath.Join(mnt, strings.ToLower(filepath.FromSlash(isoLoaderArm64))) // plain ISO9660 names read lower-case
+		}
+		if err := copyFile(src, b.Loader); err != nil {
+			b.Loader = ""
 		}
 	}
 	return b, nil
@@ -194,21 +233,34 @@ const (
 // boot_bytes of /etc/admrl/partition-layout.json in the ISO's root
 // filesystem (loop-mounted read-only). 0 with a nil error means the image
 // has no manifest (the installer then picks its legacy size).
-func (x *Handoff) BootBytes(ctx context.Context, st *Staged) (n int64, err error) {
+func (x *Handoff) BootBytes(ctx context.Context, st *Staged) (int64, error) {
+	m, err := x.Media(ctx, st)
+	if m == nil {
+		return 0, err
+	}
+	return m.BootBytes, err
+}
+
+// Media reads the staged installer's root filesystem (loop-mounted
+// read-only): the boot slot size (BootBytes), and on arm64 also
+// L4T_VERSION of /etc/admiral-release and the library names of the NVIDIA
+// driver manifest ("" and nil when the media has none). A non-nil result
+// with an error means the read worked but a mount could not be released.
+func (x *Handoff) Media(ctx context.Context, st *Staged) (m *InstallerMedia, err error) {
 	work := x.Host.P(WorkDir)
 	mnt, rootMnt := filepath.Join(work, "iso"), filepath.Join(work, "rootfs")
 	for _, d := range []string{mnt, rootMnt} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	// A stale root filesystem mount pins a stale ISO mount under it: clear
 	// it first.
 	if err := x.mountClean(ctx, rootMnt); err != nil {
-		return 0, fmt.Errorf("mount the installer root filesystem: %w", err)
+		return nil, fmt.Errorf("mount the installer root filesystem: %w", err)
 	}
 	if err := x.mountISO(ctx, st, mnt); err != nil {
-		return 0, err
+		return nil, err
 	}
 	// A mount that cannot be released is reported even after a good read:
 	// the layout stays in the result, the error says what is left behind.
@@ -228,25 +280,58 @@ func (x *Handoff) BootBytes(ctx context.Context, st *Staged) (n int64, err error
 	} else {
 		img = filepath.Join(assets, isoRootfsPlain)
 		if _, err := os.Stat(img); err != nil {
-			return 0, errors.New("the installer ISO has no root filesystem image")
+			return nil, errors.New("the installer ISO has no root filesystem image")
 		}
 	}
 	if err := x.Run(ctx, "mount", "-t", "squashfs", "-o", sqOpts, img, rootMnt); err != nil {
-		return 0, fmt.Errorf("mount the installer root filesystem: %w", err)
+		return nil, fmt.Errorf("mount the installer root filesystem: %w", err)
 	}
 	defer func() {
 		if uerr := x.unmount(ctx, rootMnt); uerr != nil {
 			err = errors.Join(err, uerr)
 		}
 	}()
+	m = &InstallerMedia{}
+	if x.arm64() {
+		if err := readTegraMedia(rootMnt, m); err != nil {
+			return nil, err
+		}
+	}
 	b, err := readNoFollow(filepath.Join(rootMnt, filepath.FromSlash(PartitionLayoutPath)), 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return m, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read the installer's partition layout: %w", err)
+		return nil, fmt.Errorf("read the installer's partition layout: %w", err)
 	}
-	return ParsePartitionLayout(b)
+	if m.BootBytes, err = ParsePartitionLayout(b); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// readTegraMedia fills the L4T release and the driver library names from
+// the mounted installer root filesystem at root.
+func readTegraMedia(root string, m *InstallerMedia) error {
+	b, err := readNoFollow(filepath.Join(root, filepath.FromSlash(AdmiralReleasePath)), 64<<10)
+	switch {
+	case err == nil:
+		if m.L4TRelease, err = ParseAdmiralRelease(b); err != nil {
+			return fmt.Errorf("the installer's %w", err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("read the installer's %s: %w", AdmiralReleasePath, err)
+	}
+	b, err = readNoFollow(filepath.Join(root, filepath.FromSlash(TegraDriverManifest)), 1<<20)
+	switch {
+	case err == nil:
+		if m.DriverLibraries, err = ParseDriverManifest(b); err != nil {
+			return fmt.Errorf("the installer's %w", err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("read the installer's %s: %w", TegraDriverManifest, err)
+	}
+	return nil
 }
 
 // verityDataSize is the data size of image name in a verity manifest, 0
@@ -359,6 +444,18 @@ func writeEFIVar(path string, payload []byte) error {
 	return f.Close()
 }
 
+// removeEFIVar deletes an efivarfs variable (clearing the immutable flag
+// efivarfs sets on it first).
+func removeEFIVar(path string) error {
+	if f, err := os.Open(path); err == nil { // #nosec G304 -- an efivarfs variable
+		if fl, err := unix.IoctlGetUint32(int(f.Fd()), unix.FS_IOC_GETFLAGS); err == nil && fl&fsImmutableFL != 0 { // #nosec G115 -- fd fits int
+			_ = unix.IoctlSetPointerInt(int(f.Fd()), unix.FS_IOC_SETFLAGS, int(fl&^fsImmutableFL)) // #nosec G115 -- fd fits int; flags fit int
+		}
+		_ = f.Close()
+	}
+	return os.Remove(path)
+}
+
 // BootNextEntry is what BootNext wrote, for the summary.
 type BootNextEntry struct {
 	Num        uint16
@@ -372,6 +469,9 @@ func (x *Handoff) InstallBootNext(b *Boot) (*BootNextEntry, error) {
 	r := x.Report
 	if r.ESP == nil || r.EFIVars == "" {
 		return nil, errors.New("no EFI System Partition or efivarfs: " + r.BootNextWhy)
+	}
+	if x.arm64() {
+		return x.installBootNextArm64(b)
 	}
 	var need int64
 	for _, p := range []string{b.Kernel, b.Initrd} {
@@ -423,6 +523,119 @@ func (x *Handoff) InstallBootNext(b *Boot) (*BootNextEntry, error) {
 		return nil, fmt.Errorf("set BootNext: %w", err)
 	}
 	return &BootNextEntry{Num: num, KernelPath: kernel}, nil
+}
+
+// installBootNextArm64 stages the arm64 loader directory \EFI\admrl-onboard\
+// on the ESP (grubaa64.efi, Image, rootfs.cpio, onboard.cfg with the
+// onboard cmdline, grubenv with admrl_onboard_tries=0), points a Boot####
+// entry at grubaa64.efi and sets BootNext to it (14b). The free space for
+// the whole directory is checked before anything is written.
+func (x *Handoff) installBootNextArm64(b *Boot) (e *BootNextEntry, err error) {
+	r := x.Report
+	if b.Loader == "" {
+		return nil, fmt.Errorf("the installer media has no %s, so it cannot be started by BootNext", isoLoaderArm64)
+	}
+	cfg := OnboardGRUBConfig(b.Cmdline)
+	if len(cfg) != 1024 {
+		return nil, fmt.Errorf("the installer command line is too long for the loader's onboard.cfg (%d bytes)", len(b.Cmdline))
+	}
+	env := GRUBEnv(GRUBTriesVar + "=0")
+	type item struct {
+		name string
+		src  string // file to copy, or "" for data
+		data []byte
+	}
+	items := []item{{name: loaderArm64, src: b.Loader}, {name: isoKernelArm64, src: b.Kernel}, {name: isoInitrd, src: b.Initrd},
+		{name: "onboard.cfg", data: cfg}, {name: "grubenv", data: env}}
+	dir := filepath.Join(x.Host.P(r.ESP.Mount), filepath.FromSlash(ESPDir))
+	var need, have int64
+	for _, it := range items {
+		n := int64(len(it.data))
+		if it.src != "" {
+			st, err := os.Stat(it.src)
+			if err != nil {
+				return nil, err
+			}
+			n = st.Size()
+		}
+		need += n
+		if st, err := os.Stat(filepath.Join(dir, it.name)); err == nil {
+			have += st.Size()
+		}
+	}
+	if x.Host.Statfs == nil {
+		return nil, errors.New("cannot check the free space of the EFI System Partition")
+	}
+	_, avail, _, err := x.Host.Statfs(x.Host.P(r.ESP.Mount))
+	if err != nil {
+		return nil, fmt.Errorf("check the free space of the EFI System Partition: %w", err)
+	}
+	if avail+have < need+MiB {
+		return nil, fmt.Errorf("the EFI System Partition (%s) has %s free; the installer's loader, kernel and initramfs need %s, so it cannot be started by BootNext",
+			r.ESP.Mount, HumanBytes(avail), HumanBytes(need+MiB))
+	}
+	// A failure part-way removes the loader directory (only the CLI writes
+	// it), so no half-staged loader is left on the old ESP.
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		dst := filepath.Join(dir, it.name)
+		var err error
+		if it.src != "" {
+			err = copyFile(it.src, dst)
+		} else {
+			err = writeSynced(dst, it.data)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("copy %s to the ESP: %w", it.name, err)
+		}
+	}
+	loader := `\` + strings.ReplaceAll(ESPDir, "/", `\`) + `\` + loaderArm64
+	dp := HardDriveNode(r.ESP.PartNum, r.ESP.StartLBA, r.ESP.SizeLBA, r.ESP.GUID)
+	dp = append(dp, FilePathNode(loader)...)
+	dp = append(dp, EndNode()...)
+	opt, err := EncodeLoadOption(LoadOptionActive, BootDescription, dp, nil)
+	if err != nil {
+		return nil, err
+	}
+	vars := x.Host.P(r.EFIVars)
+	num, err := FreeBootNum(vars)
+	if err != nil {
+		return nil, fmt.Errorf("read the firmware boot entries: %w", err)
+	}
+	if err := writeEFIVar(filepath.Join(vars, BootVarName(num)), EFIVarPayload(EFIVarAttrs, opt)); err != nil {
+		return nil, fmt.Errorf("write firmware boot entry Boot%04X: %w", num, err)
+	}
+	next := make([]byte, 2)
+	binary.LittleEndian.PutUint16(next, num)
+	if err := writeEFIVar(filepath.Join(vars, "BootNext-"+EFIGlobalGUID), EFIVarPayload(EFIVarAttrs, next)); err != nil {
+		_ = removeEFIVar(filepath.Join(vars, BootVarName(num))) // its loader directory goes too
+		return nil, fmt.Errorf("set BootNext: %w", err)
+	}
+	return &BootNextEntry{Num: num, KernelPath: loader}, nil
+}
+
+// writeSynced writes data to path (0600) and syncs it.
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- under the ESP loader directory
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // RestartFirmware restarts through the firmware (for BootNext): systemctl

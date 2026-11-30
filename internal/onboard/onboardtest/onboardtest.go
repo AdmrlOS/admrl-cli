@@ -348,6 +348,22 @@ func (m *Machine) Host() *onboard.Host {
 	}
 }
 
+// TegraESRTVersion is the ESRT fw_version of the Tegra fixture (L4T 39.2.1).
+const TegraESRTVersion = 0x270201
+
+// MakeTegra turns the machine into a Jetson Orin Nano devkit as sysfs
+// shows it: arm64, the devkit's device-tree compatible and the boot
+// firmware's ESRT entry at L4T 39.2.1 (fw_version 2556417).
+func (m *Machine) MakeTegra() {
+	m.Arch = "arm64"
+	m.Write("/proc/device-tree/compatible", "nvidia,p3768-0000+p3767-0005\x00nvidia,p3767-0005\x00nvidia,tegra234\x00")
+	e := "/sys/firmware/efi/esrt/entries/entry0/"
+	m.Write(e+"fw_class", onboard.TegraESRTClass+"\n")
+	m.Write(e+"fw_type", "1\n")
+	m.Write(e+"fw_version", strconv.Itoa(TegraESRTVersion)+"\n")
+	m.Write(e+"last_attempt_status", "0\n")
+}
+
 // StandardDisk is a 512 GB NVMe disk with an ESP (/boot/efi) and an ext4
 // root (/), the common Ubuntu layout.
 func StandardDisk() Disk {

@@ -53,6 +53,8 @@ type capturePlan struct {
 	at      time.Time
 	// includeSparse stores large sparse files in full (--include-sparse).
 	includeSparse bool
+	// tegraLibs is CaptureOptions.TegraLibs as a set (nil off a Jetson).
+	tegraLibs map[string]bool
 }
 
 func (captureWriter) Write(ctx context.Context, w io.Writer, kit *KitBuilder, opts CaptureOptions) (CaptureResult, error) {
@@ -122,7 +124,7 @@ func (captureWriter) Write(ctx context.Context, w io.Writer, kit *KitBuilder, op
 
 func newCapturePlan(root string, opts CaptureOptions, at time.Time) (*capturePlan, error) {
 	p := &capturePlan{root: root, rules: newCaptureRules(opts), swaps: map[string]bool{}, masks: map[string]bool{}, at: at,
-		virtual: map[string][]string{}, includeSparse: opts.IncludeSparse}
+		virtual: map[string][]string{}, includeSparse: opts.IncludeSparse, tegraLibs: TegraCaptureLibs(opts.TegraLibs)}
 	mi, err := captureProcRead("self/mountinfo")
 	if err != nil {
 		return nil, fmt.Errorf("read the mount table: %w", err)
@@ -430,7 +432,15 @@ func (c *captureWalk) entry(ctx context.Context, p string, st *unix.Stat_t, dev 
 			return err
 		}
 		return c.writeMask(p)
-	case fileOrLink && isNvidiaUserspace(p):
+	case fileOrLink && c.plan.tegraLibs != nil && IsTegraDriverLib(p, c.plan.tegraLibs):
+		// Jetson (design 3.6): the driver library speaks the kernel driver's
+		// ABI, so it links to the one Admiral injects; the original stays
+		// under /.pre-admiral for the restore.
+		if err := c.relocate(ctx, p, st, AdjustReplaced, false); err != nil {
+			return err
+		}
+		return c.writeLink(p, TegraLinkTarget(path.Base(p)))
+	case fileOrLink && c.plan.tegraLibs == nil && isNvidiaUserspace(p):
 		return c.relocate(ctx, p, st, AdjustRemoved, false)
 	}
 	return c.emit(ctx, p, st, tarName(p))
@@ -465,7 +475,11 @@ func (c *captureWalk) writeFile(p string, mode int64, data []byte) error {
 }
 
 func (c *captureWalk) writeMask(p string) error {
-	return c.tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: tarName(p), Linkname: "/dev/null", Mode: 0o777, ModTime: c.plan.at, Format: tar.FormatPAX})
+	return c.writeLink(p, "/dev/null")
+}
+
+func (c *captureWalk) writeLink(p, target string) error {
+	return c.tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: tarName(p), Linkname: target, Mode: 0o777, ModTime: c.plan.at, Format: tar.FormatPAX})
 }
 
 // record notes one adjustment in CHANGES and, in the final pass, the kit.

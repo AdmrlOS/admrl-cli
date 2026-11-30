@@ -24,6 +24,12 @@ type CaptureOptions struct {
 	// IncludeSparse (--include-sparse) stores large sparse files in full
 	// instead of refusing them (addendum E10).
 	IncludeSparse bool
+	// TegraLibs, on a Jetson, are the driver library names of the
+	// installer's NVIDIA manifest: each such file in a system library
+	// directory is replaced by a link to the library Admiral injects (its
+	// original stays under /.pre-admiral), and the x86 NVIDIA rule is off.
+	// Nil elsewhere.
+	TegraLibs []string
 }
 
 // CaptureResult describes the written archive.

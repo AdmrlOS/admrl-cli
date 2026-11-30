@@ -309,3 +309,12 @@ func MapArg(offset, length int64, mapBytes []byte) string {
 func KernelCmdline(offset, length int64, mapBytes []byte) string {
 	return BaseCmdline + " " + MapArg(offset, length, mapBytes)
 }
+
+// KernelCmdlineFor is KernelCmdline with the consoles of the machine: the
+// Tegra consoles on a Jetson (TegraCmdline), BaseCmdline elsewhere.
+func KernelCmdlineFor(tegra bool, offset, length int64, mapBytes []byte) string {
+	if tegra {
+		return TegraCmdline + " " + MapArg(offset, length, mapBytes)
+	}
+	return KernelCmdline(offset, length, mapBytes)
+}

@@ -370,6 +370,9 @@ type Options struct {
 	Stage    string // --stage raw device; "" = in place under StageDir
 	StageDir string // "" = DefaultStageDir
 	Handoff  string // "", "kexec" or "bootnext"
+	// BoardID is --board: the Admiral board id of a Jetson (required there,
+	// refused elsewhere).
+	BoardID string
 	// AllowLoop accepts loop disks as target/stage (privileged tests only).
 	AllowLoop bool
 }
@@ -415,6 +418,11 @@ type Report struct {
 	EFIVars        string // efivarfs directory (system path)
 	Handoff        string // the chosen method
 
+	// Tegra is set on a Jetson Orin (Tegra234); ESRTVersion is then the
+	// boot firmware's ESRT fw_version (its L4T release).
+	Tegra       bool
+	ESRTVersion uint32
+
 	Problems []string
 	Warnings []string
 }
@@ -456,8 +464,11 @@ func Preflight(h *Host, o Options) *Report {
 	}
 	switch h.GOARCH {
 	case "amd64":
+		if o.BoardID != "" {
+			r.problem("--board applies to Jetson boards only: leave it out on this machine")
+		}
 	case "arm64":
-		r.problem("arm64 machines cannot be onboarded yet: this version installs x86 UEFI machines only")
+		h.checkTegra(r, o)
 	default:
 		r.problem("unsupported architecture %s", h.GOARCH)
 	}
@@ -469,6 +480,9 @@ func Preflight(h *Host, o Options) *Report {
 	r.Host = h.hostInfo()
 	if b, err := DetectBoard(h); err == nil {
 		r.Host.Board = b
+	}
+	if r.Tegra {
+		r.Host.BoardID = o.BoardID
 	}
 	if mt, ok := memTotal(h); ok {
 		r.MemTotal = mt
@@ -718,11 +732,20 @@ func (h *Host) checkRawStage(r *Report, o Options, mounts []Mount) {
 
 func (h *Host) checkHandoff(r *Report, o Options, mounts []Mount) {
 	r.KexecOK = true
+	lockdown := ""
 	if h.read("/proc/sys/kernel/kexec_load_disabled") == "1" {
 		r.KexecOK, r.KexecWhy = false, "kexec is disabled (kernel.kexec_load_disabled=1)"
-	} else if l := h.read("/sys/kernel/security/lockdown"); l != "" && !strings.Contains(l, "[none]") {
+	} else if l := h.read("/sys/kernel/security/lockdown"); l != "" && !strings.Contains(l, "[none]") && h.GOARCH != "arm64" {
 		r.KexecOK, r.KexecWhy = false, "kernel lockdown is active ("+l+")"
-	} else if _, err := os.Stat(h.P("/sys/module/nvidia")); err == nil {
+	} else if l != "" && !strings.Contains(l, "[none]") {
+		// arm64: lockdown does not rule out kexec_file_load (a Jetson in
+		// integrity lockdown loads the installer); it is tried, and the
+		// warning (worded once BootNextOK is known, below) says what a
+		// refusal does.
+		lockdown = l
+	} else if _, err := os.Stat(h.P("/sys/module/nvidia")); err == nil && !r.Tegra {
+		// On a Jetson kexec is proven with the NVIDIA module loaded and stays
+		// first (design 14a D3); BootNext is only its fallback.
 		r.PreferBootNext, r.KexecWhy = true, "the NVIDIA driver is loaded (kexec is unreliable with it)"
 	}
 
@@ -745,6 +768,13 @@ func (h *Host) checkHandoff(r *Report, o Options, mounts []Mount) {
 		r.BootNextWhy = "no mounted EFI System Partition (looked at /boot/efi, /efi and /boot)"
 	}
 	r.BootNextOK = r.BootNextWhy == ""
+	if lockdown != "" {
+		if r.BootNextOK {
+			r.warn("kernel lockdown is active (%s): kexec is tried first, and a UEFI BootNext restart is used if the kernel refuses to load the installer", lockdown)
+		} else {
+			r.warn("kernel lockdown is active (%s): kexec is tried, but there is no BootNext fallback (%s); if the kernel refuses to load the installer the run ends with nothing changed and the capture is dropped", lockdown, r.BootNextWhy)
+		}
+	}
 
 	switch o.Handoff {
 	case HandoffKexec:
@@ -860,9 +890,21 @@ func CheckSize(h *Host, r *Report, installerBytes, haveBytes int64) []string {
 
 func alignUp(n, a int64) int64 { return (n + a - 1) / a * a }
 
-// DetectBoard is x86-nvidia when any PCI function is an NVIDIA (0x10de)
-// display controller (class 0x03xxxx), else x86.
+// DetectBoard is nvidia-tegra234 on a Jetson Orin (arm64 with the
+// nvidia,tegra234 device-tree token). Otherwise it is x86-nvidia when any
+// PCI function is an NVIDIA (0x10de) display controller (class 0x03xxxx),
+// else x86.
 func DetectBoard(h *Host) (string, error) {
+	if h.GOARCH == "arm64" {
+		chip, err := h.tegraChip()
+		if err != nil {
+			return "", err
+		}
+		if chip == PlatformTegra234 {
+			return BoardTegra234, nil
+		}
+		return "", fmt.Errorf("not a Jetson Orin")
+	}
 	ents, err := os.ReadDir(h.P("/sys/bus/pci/devices"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

@@ -3,6 +3,9 @@
 package cli
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -38,6 +41,17 @@ type obAPI struct {
 	events     []map[string]any
 	downloads  int
 	srv        *httptest.Server
+	// iso, when set, is served at /iso (200) and advertised with its
+	// size and sha256; else /iso answers 500.
+	iso []byte
+	// builds are the POST /build bodies; buildRefusal, when set, is the
+	// raw JSON body of a 400 answer to it.
+	builds       []map[string]string
+	buildRefusal string
+	// starts are the POST /v1/onboard/start bodies.
+	starts []map[string]any
+	// l4t, when set, is the build reply's l4t_release (arm64 builds).
+	l4t string
 }
 
 func (a *obAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,17 +65,41 @@ func (a *obAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/iso":
 		a.downloads++
-		w.WriteHeader(500)
+		if a.iso == nil {
+			w.WriteHeader(500)
+			return
+		}
+		http.ServeContent(w, r, "iso", time.Time{}, bytes.NewReader(a.iso))
 	case r.URL.Path == "/v1/onboard/start" && auth == "Bearer "+obToken:
+		var sb map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&sb)
+		a.starts = append(a.starts, sb)
 		reply(map[string]any{"session_id": obSess, "session_secret": obSecret, "profile": map[string]any{"id": "p1", "name": "Line PCs"},
 			"fleet": map[string]any{"id": "f1", "name": "Plant A"}, "capture": a.capture, "requires_disk_encryption": a.encryption,
 			"requires_image_signatures": a.signatures, "pre_admiral_fleet": a.preAdmiralFleet()})
 	case strings.HasPrefix(r.URL.Path, "/v1/onboard/sessions/"+obSess+"/") && auth == "Bearer "+obSecret:
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/v1/onboard/sessions/"+obSess) {
 		case "POST /build":
+			var bb map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&bb)
+			a.builds = append(a.builds, bb)
+			if a.buildRefusal != "" {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(a.buildRefusal))
+				return
+			}
 			reply(map[string]any{"build_id": "b1", "status": "queued"})
 		case "GET /build":
-			reply(map[string]any{"build_id": "b1", "status": "ready", "download": map[string]any{"url": a.srv.URL + "/iso", "sha256": obSHA, "size": a.size}})
+			sha, size := obSHA, a.size
+			if a.iso != nil {
+				sum := sha256.Sum256(a.iso)
+				sha, size = hex.EncodeToString(sum[:]), int64(len(a.iso))
+			}
+			ready := map[string]any{"build_id": "b1", "status": "ready", "download": map[string]any{"url": a.srv.URL + "/iso", "sha256": sha, "size": size}}
+			if a.l4t != "" {
+				ready["l4t_release"] = a.l4t
+			}
+			reply(ready)
 		case "POST /events":
 			var ev map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&ev)

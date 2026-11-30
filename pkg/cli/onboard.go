@@ -18,6 +18,7 @@ import (
 
 type onboardFlags struct {
 	token, apiURL, disk, stage, handoff string
+	board                               string
 	noCapture, yes, dryRun, tty         bool
 	includeSparse                       bool
 	include, exclude, captureStop       []string
@@ -71,6 +72,10 @@ Admiral without keeping anything.
 it, else BootNext). --dry-run does every check, starts the onboard session and waits for the
 installer build, prints the plan and stops before anything is written to disk.
 
+On a Jetson Orin (Tegra234) --board <id> is required: the Admiral board id of this board (a board
+cannot identify itself; 1 to 64 letters, digits, '.', '_' or '-'). The boot firmware's L4T version (from the ESRT) must match the
+installer's in major and minor; the firmware itself is never changed.
+
 Exit codes: 0 dry run finished (otherwise the machine restarts into the installer), 1 a check or
 step failed, 2 usage, 130 interrupted (Ctrl-C before the switch leaves this system as it was; run
 the command again to resume the download).`
@@ -98,6 +103,7 @@ func (e *Env) onboardCmd() *cobra.Command {
 	fs.StringVar(&f.disk, "disk", "", "whole `disk` to install Admiral on (default: the disk holding /)")
 	fs.StringVar(&f.stage, "stage", "", "spare whole `disk` to stage the installer on (overwritten) instead of a file on the target")
 	fs.StringVar(&f.handoff, "handoff", "", "how to start the installer: kexec or bootnext (default: kexec when possible)")
+	fs.StringVar(&f.board, "board", "", "Admiral board `id` of this Jetson board (required on a Jetson Orin)")
 	fs.BoolVar(&f.noCapture, "no-capture", false, "do not capture the running system as the pre-admiral workload")
 	fs.StringArrayVar(&f.include, "include", nil, "capture this `path` although it is left out by default (repeatable)")
 	fs.StringArrayVar(&f.exclude, "exclude", nil, "leave this `path` out of the capture (repeatable; a partition left out comes back empty after a restore)")
@@ -129,6 +135,9 @@ func (f *onboardFlags) validate() error {
 	}
 	if f.stage != "" && f.disk != "" && strings.TrimPrefix(f.stage, "/dev/") == strings.TrimPrefix(f.disk, "/dev/") {
 		return usageErr("--stage and --disk name the same disk")
+	}
+	if f.board != "" && !onboard.ValidBoardID(f.board) {
+		return usageErr("--board %q is not an Admiral board id (%s)", f.board, onboard.BoardIDRule)
 	}
 	if f.noCapture {
 		for _, x := range []struct {

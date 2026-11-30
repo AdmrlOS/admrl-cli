@@ -118,10 +118,11 @@ func TestSessionFlow(t *testing.T) {
 	if got := f.starts[0]; got["hostname"] != "line-pc-07" || got["machine_id"] != "m1" || got["disk"] != "/dev/nvme0n1" || len(got) != 7 {
 		t.Fatalf("start body %v", got)
 	}
-	if _, err := s.RequestBuild(ctx, BoardX86Nvidia, "amd64"); err != nil {
+	if _, err := s.RequestBuild(ctx, BoardX86Nvidia, "amd64", ""); err != nil {
 		t.Fatal(err)
 	}
-	if f.buildReq[0]["board"] != "x86-nvidia" || f.buildReq[0]["arch"] != "amd64" {
+	// x86: exactly board and arch, no board_id (byte-identical to before).
+	if f.buildReq[0]["board"] != "x86-nvidia" || f.buildReq[0]["arch"] != "amd64" || len(f.buildReq[0]) != 2 {
 		t.Fatalf("build body %v", f.buildReq[0])
 	}
 	var seen []string
