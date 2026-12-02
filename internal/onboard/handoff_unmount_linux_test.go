@@ -90,7 +90,7 @@ func TestUnmountStillMountedIsAnError(t *testing.T) {
 func TestUnmountFailureSurfaces(t *testing.T) {
 	fastUnmount(t)
 	st := &Staged{InstallerPath: "/var/lib/admrl-onboard/installer.iso"}
-	x, _ := layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": "hsqs"}, `{"boot_bytes":1073741824}`, false)
+	x, _ := layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": sqfsMarker}, `{"boot_bytes":1073741824}`, false)
 	mountTable(t, x, filepath.Join(x.Host.P(WorkDir), "iso"))
 	inner := x.Run
 	x.Run = func(ctx context.Context, name string, args ...string) error {
@@ -128,7 +128,7 @@ func TestUnmountFailureSurfaces(t *testing.T) {
 func TestMountClearsStaleMounts(t *testing.T) {
 	fastUnmount(t)
 	st := &Staged{InstallerPath: "/var/lib/admrl-onboard/installer.iso"}
-	x, calls := layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": "hsqs"}, `{"boot_bytes":1073741824}`, false)
+	x, calls := layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": sqfsMarker}, `{"boot_bytes":1073741824}`, false)
 	iso, rootfs := filepath.Join(x.Host.P(WorkDir), "iso"), filepath.Join(x.Host.P(WorkDir), "rootfs")
 	set := mountTable(t, x, iso, rootfs)
 	inner := x.Run
@@ -146,11 +146,11 @@ func TestMountClearsStaleMounts(t *testing.T) {
 	if got, err := x.BootBytes(context.Background(), st); err != nil || got != GiB {
 		t.Fatalf("%d %v", got, err)
 	}
-	// The stale rootfs mount goes first, then the stale ISO, then the two
-	// real mounts and their unmounts.
+	// The stale rootfs mount (an older CLI's) goes first, then the stale
+	// ISO, then the ISO mount and its unmount; no squashfs is mounted.
 	want := []string{"umount " + rootfs, "umount " + iso}
-	if len(*calls) < 6 || (*calls)[0] != want[0] || (*calls)[1] != want[1] ||
-		!strings.HasPrefix((*calls)[2], "mount -t iso9660 ") || !strings.HasPrefix((*calls)[3], "mount -t squashfs ") {
+	if len(*calls) != 4 || (*calls)[0] != want[0] || (*calls)[1] != want[1] ||
+		!strings.HasPrefix((*calls)[2], "mount -t iso9660 ") || (*calls)[3] != "umount "+iso {
 		t.Fatalf("calls %q", *calls)
 	}
 

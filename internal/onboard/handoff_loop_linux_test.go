@@ -11,9 +11,10 @@ import (
 	"testing"
 )
 
-// The handoff reads the boot slot size from the installer ISO and then
-// mounts the same ISO again: no mount may be left in between, however the
-// squashfs loop device's asynchronous teardown races the ISO unmount.
+// The handoff reads the boot slot size from the installer ISO (its zstd
+// squashfs read in Go) and then mounts the same ISO again: no mount may be
+// left in between, however a loop device's asynchronous teardown races the
+// next mount.
 // Needs root, ADMRL_ONBOARD_LOOP_TEST=1, xorriso and mksquashfs.
 func TestBootBytesExtractLeaveNoMountsLoop(t *testing.T) {
 	needLoop(t)
@@ -40,7 +41,7 @@ func TestBootBytesExtractLeaveNoMountsLoop(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sq, "partition-layout.json"), []byte(`{"boot_bytes":1073741824}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sh(t, "mksquashfs", filepath.Join(root, "sq"), filepath.Join(tree, "assets", "rootfs.squashfs"), "-noappend", "-quiet")
+	sh(t, "mksquashfs", filepath.Join(root, "sq"), filepath.Join(tree, "assets", "rootfs.squashfs"), "-noappend", "-quiet", "-comp", "zstd")
 	for n, v := range map[string]string{"bzImage": "kernel", "rootfs.cpio": "initrd"} {
 		if err := os.WriteFile(filepath.Join(tree, n), []byte(v), 0o644); err != nil {
 			t.Fatal(err)

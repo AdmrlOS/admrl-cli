@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/qdynamicsco/admrl-cli/internal/onboard"
 	"github.com/qdynamicsco/admrl-cli/internal/onboard/onboardtest"
+	"github.com/qdynamicsco/admrl-cli/internal/onboard/sqfstest"
 )
 
 // Jetson Orin (Tegra234) glue of `admrl onboard` (design 4.1, 14b).
@@ -26,15 +28,21 @@ func newTegraFixture(t *testing.T) *obFixture {
 	return f
 }
 
-// tegraMediaHandoff fakes the installer mounts: the ISO holds the rootfs
-// squashfs, the squashfs /etc/admiral-release with release (and the driver
-// manifest). kexecs counts kexec loads (always refused, never real).
+// tegraMediaHandoff fakes the installer mount: the ISO holds a zstd rootfs
+// squashfs with /etc/admiral-release carrying release (and the driver
+// manifest); a squashfs mount fails as on stock JetPack. kexecs counts
+// kexec loads (always refused, never real).
 func tegraMediaHandoff(t *testing.T, release string, manifest ...string) *int {
 	t.Helper()
 	man := `{"libraries":{"libnvrm_gpu.so":"ab"}}`
 	if len(manifest) > 0 {
 		man = manifest[0]
 	}
+	rootfs := map[string]string{"etc/admiral-release": "L4T_VERSION=\"" + release + "\"\n"}
+	if man != "" {
+		rootfs["usr/lib/admrl/nvidia/tegra234/manifest.json"] = man
+	}
+	img := sqfstest.Image(t, sqfstest.Zstd(), rootfs, nil)
 	kexecs := 0
 	old := onboardNewHandoff
 	onboardNewHandoff = func(h *onboard.Host, r *onboard.Report, out io.Writer) *onboard.Handoff {
@@ -43,18 +51,15 @@ func tegraMediaHandoff(t *testing.T, release string, manifest ...string) *int {
 			if name != "mount" {
 				return nil
 			}
+			if args[1] != "iso9660" {
+				return errors.New("mount: wrong fs type, bad option, bad superblock")
+			}
 			dir := args[len(args)-1]
-			files := map[string]string{"etc/admiral-release": "L4T_VERSION=\"" + release + "\"\n"}
-			if man != "" {
-				files["usr/lib/admrl/nvidia/tegra234/manifest.json"] = man
-			}
-			if args[1] == "iso9660" {
-				files = map[string]string{"assets/rootfs.squashfs": "hsqs", "Image": "k", "rootfs.cpio": "i"}
-			}
+			files := map[string][]byte{"assets/rootfs.squashfs": img, "Image": []byte("k"), "rootfs.cpio": []byte("i")}
 			for n, v := range files {
 				p := filepath.Join(dir, n)
 				_ = os.MkdirAll(filepath.Dir(p), 0o700)
-				if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
+				if err := os.WriteFile(p, v, 0o600); err != nil {
 					return err
 				}
 			}
@@ -303,6 +308,36 @@ func TestOnboardTegraNoManifestRefusesCapture(t *testing.T) {
 	kexecs := tegraMediaHandoff(t, "39.2.1", "")
 	code, out, errs := f.run(t, "nvme0n1\n", "--token", obToken, "--api", f.api.srv.URL, "--board", obBoardID)
 	if code != 1 || !strings.Contains(errs, "the installer has no NVIDIA driver manifest") || !strings.Contains(errs, "--no-capture") {
+		t.Fatalf("code %d\n%s\n%s", code, out, errs)
+	}
+	if l.calls != 0 || *kexecs != 0 {
+		t.Fatalf("captures %d kexecs %d", l.calls, *kexecs)
+	}
+}
+
+// An installer root filesystem the CLI cannot read stops the run before
+// the capture and the handoff, and says what failed and that nothing else
+// was written.
+func TestOnboardTegraUnreadableMedia(t *testing.T) {
+	f := newTegraFixture(t)
+	l := withCapture(t, f)
+	f.api.iso = []byte(strings.Repeat("iso-bytes-", 400))
+	kexecs := tegraMediaHandoff(t, "39.2.1")
+	fake := onboardNewHandoff
+	onboardNewHandoff = func(h *onboard.Host, r *onboard.Report, out io.Writer) *onboard.Handoff {
+		x := fake(h, r, out)
+		inner := x.Run
+		x.Run = func(ctx context.Context, name string, args ...string) error {
+			if err := inner(ctx, name, args...); err != nil || name != "mount" {
+				return err
+			}
+			return os.WriteFile(filepath.Join(args[len(args)-1], "assets/rootfs.squashfs"), bytes.Repeat([]byte("x"), 4096), 0o600)
+		}
+		return x
+	}
+	code, out, errs := f.run(t, "nvme0n1\n", "--token", obToken, "--api", f.api.srv.URL, "--board", obBoardID)
+	if code != 1 || !strings.Contains(errs, "read the installer: read the installer root filesystem assets/rootfs.squashfs: not a squashfs image") ||
+		!strings.Contains(errs, "nothing else was changed") {
 		t.Fatalf("code %d\n%s\n%s", code, out, errs)
 	}
 	if l.calls != 0 || *kexecs != 0 {

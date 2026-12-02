@@ -13,6 +13,7 @@ import (
 
 	"github.com/qdynamicsco/admrl-cli/internal/onboard"
 	"github.com/qdynamicsco/admrl-cli/internal/onboard/onboardtest"
+	"github.com/qdynamicsco/admrl-cli/internal/onboard/sqfstest"
 )
 
 // --stage gets the main-size gate against the target disk before anything
@@ -111,16 +112,15 @@ func TestOnboardMainHead(t *testing.T) {
 			switch {
 			case failISO:
 				return errors.New("mount: no loop device")
-			case args[1] == "iso9660":
-				_ = os.MkdirAll(filepath.Join(dir, "assets"), 0o700)
-				return os.WriteFile(filepath.Join(dir, "assets/rootfs.squashfs"), []byte("hsqs"), 0o600)
-			case layout != "":
-				_ = os.MkdirAll(filepath.Join(dir, "etc/admrl"), 0o700)
-				return os.WriteFile(filepath.Join(dir, "etc/admrl/partition-layout.json"), []byte(layout), 0o600)
-			default: // the mount point is reused: no layout means no file
-				_ = os.Remove(filepath.Join(dir, "etc/admrl/partition-layout.json"))
+			case args[1] != "iso9660":
+				return errors.New("mount: wrong fs type") // the squashfs is read in Go
 			}
-			return nil
+			files := map[string]string{}
+			if layout != "" {
+				files["etc/admrl/partition-layout.json"] = layout
+			}
+			_ = os.MkdirAll(filepath.Join(dir, "assets"), 0o700)
+			return os.WriteFile(filepath.Join(dir, "assets/rootfs.squashfs"), sqfstest.Image(t, sqfstest.Zstd(), files, nil), 0o600)
 		}
 		return x
 	}

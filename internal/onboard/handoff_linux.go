@@ -116,9 +116,9 @@ type Boot struct {
 	Loader string
 }
 
-// A loop device mounted for a squashfs clears itself asynchronously after
-// its umount, so the umount of the ISO under it can fail with EBUSY for a
-// moment; unmount waits that out.
+// A loop device clears itself asynchronously after its umount (older CLIs
+// also loop-mounted the squashfs inside the ISO), so an umount can fail
+// with EBUSY for a moment; unmount waits that out.
 var (
 	unmountTries = 20
 	unmountDelay = 100 * time.Millisecond
@@ -231,7 +231,7 @@ const (
 
 // BootBytes reads the boot slot size the staged installer will lay out:
 // boot_bytes of /etc/admrl/partition-layout.json in the ISO's root
-// filesystem (loop-mounted read-only). 0 with a nil error means the image
+// filesystem (read in Go, see Media). 0 with a nil error means the image
 // has no manifest (the installer then picks its legacy size).
 func (x *Handoff) BootBytes(ctx context.Context, st *Staged) (int64, error) {
 	m, err := x.Media(ctx, st)
@@ -241,23 +241,25 @@ func (x *Handoff) BootBytes(ctx context.Context, st *Staged) (int64, error) {
 	return m.BootBytes, err
 }
 
-// Media reads the staged installer's root filesystem (loop-mounted
-// read-only): the boot slot size (BootBytes), and on arm64 also
-// L4T_VERSION of /etc/admiral-release and the library names of the NVIDIA
-// driver manifest ("" and nil when the media has none). A non-nil result
-// with an error means the read worked but a mount could not be released.
+// Media reads the staged installer's root filesystem: the boot slot size
+// (BootBytes), and on arm64 also L4T_VERSION of /etc/admiral-release and
+// the library names of the NVIDIA driver manifest ("" and nil when the
+// media has none). The ISO is loop-mounted read-only; its squashfs root
+// filesystem is read in Go (openInstallerRoot), so the host kernel needs
+// no squashfs support for the installer's compressor (stock JetPack has
+// zlib and xz only, Admiral's root filesystem is zstd). A non-nil result
+// with an error means the read worked but the ISO mount could not be
+// released.
 func (x *Handoff) Media(ctx context.Context, st *Staged) (m *InstallerMedia, err error) {
 	work := x.Host.P(WorkDir)
 	mnt, rootMnt := filepath.Join(work, "iso"), filepath.Join(work, "rootfs")
-	for _, d := range []string{mnt, rootMnt} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, err
-		}
+	if err := os.MkdirAll(mnt, 0o700); err != nil {
+		return nil, err
 	}
-	// A stale root filesystem mount pins a stale ISO mount under it: clear
-	// it first.
+	// A root filesystem mount an older CLI left pins a stale ISO mount
+	// under it: clear it first.
 	if err := x.mountClean(ctx, rootMnt); err != nil {
-		return nil, fmt.Errorf("mount the installer root filesystem: %w", err)
+		return nil, fmt.Errorf("mount the installer ISO: %w", err)
 	}
 	if err := x.mountISO(ctx, st, mnt); err != nil {
 		return nil, err
@@ -270,34 +272,29 @@ func (x *Handoff) Media(ctx context.Context, st *Staged) (m *InstallerMedia, err
 		}
 	}()
 	assets := filepath.Join(mnt, isoAssets)
-	img, sqOpts := filepath.Join(assets, isoRootfsVerity), "ro,loop"
-	if _, err := os.Stat(img); err == nil {
+	name, img, dataSize := isoRootfsVerity, filepath.Join(assets, isoRootfsVerity), int64(0)
+	if _, err := os.Lstat(img); err == nil {
 		// The hash tree follows the squashfs data; the data size is in the
 		// verity manifest ("rootfs|<root hash>|<data bytes>").
-		if n := verityDataSize(filepath.Join(assets, isoVerityManifest), "rootfs"); n > 0 {
-			sqOpts += ",sizelimit=" + strconv.FormatInt(n, 10)
-		}
+		dataSize = verityDataSize(filepath.Join(assets, isoVerityManifest), "rootfs")
 	} else {
-		img = filepath.Join(assets, isoRootfsPlain)
-		if _, err := os.Stat(img); err != nil {
+		name, img = isoRootfsPlain, filepath.Join(assets, isoRootfsPlain)
+		if _, err := os.Lstat(img); err != nil {
 			return nil, errors.New("the installer ISO has no root filesystem image")
 		}
 	}
-	if err := x.Run(ctx, "mount", "-t", "squashfs", "-o", sqOpts, img, rootMnt); err != nil {
-		return nil, fmt.Errorf("mount the installer root filesystem: %w", err)
+	root, err := openInstallerRoot(img, dataSize)
+	if err != nil {
+		return nil, fmt.Errorf("read the installer root filesystem %s/%s: %w", isoAssets, name, err)
 	}
-	defer func() {
-		if uerr := x.unmount(ctx, rootMnt); uerr != nil {
-			err = errors.Join(err, uerr)
-		}
-	}()
+	defer root.Close()
 	m = &InstallerMedia{}
 	if x.arm64() {
-		if err := readTegraMedia(rootMnt, m); err != nil {
+		if err := readTegraMedia(root.readFile, m); err != nil {
 			return nil, err
 		}
 	}
-	b, err := readNoFollow(filepath.Join(rootMnt, filepath.FromSlash(PartitionLayoutPath)), 64<<10)
+	b, err := root.readFile(PartitionLayoutPath, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return m, nil
 	}
@@ -311,9 +308,10 @@ func (x *Handoff) Media(ctx context.Context, st *Staged) (m *InstallerMedia, err
 }
 
 // readTegraMedia fills the L4T release and the driver library names from
-// the mounted installer root filesystem at root.
-func readTegraMedia(root string, m *InstallerMedia) error {
-	b, err := readNoFollow(filepath.Join(root, filepath.FromSlash(AdmiralReleasePath)), 64<<10)
+// the installer root filesystem (read reads a file of it, at most limit
+// bytes, refusing symlinks).
+func readTegraMedia(read func(p string, limit int64) ([]byte, error), m *InstallerMedia) error {
+	b, err := read(AdmiralReleasePath, 64<<10)
 	switch {
 	case err == nil:
 		if m.L4TRelease, err = ParseAdmiralRelease(b); err != nil {
@@ -322,7 +320,7 @@ func readTegraMedia(root string, m *InstallerMedia) error {
 	case !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("read the installer's %s: %w", AdmiralReleasePath, err)
 	}
-	b, err = readNoFollow(filepath.Join(root, filepath.FromSlash(TegraDriverManifest)), 1<<20)
+	b, err = read(TegraDriverManifest, 1<<20)
 	switch {
 	case err == nil:
 		if m.DriverLibraries, err = ParseDriverManifest(b); err != nil {

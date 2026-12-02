@@ -6,45 +6,40 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/qdynamicsco/admrl-cli/internal/onboard/sqfstest"
 )
 
 // Jetson (arm64) handoff, media read, capture rule and kit facts
 // (design 4.1, contract 14b).
 
 // arm64Handoff is newFakeHandoff on arm64: the ISO mount gets the arm64
-// media's files (Image, rootfs.cpio, the standalone GRUB and the rootfs
-// squashfs), the squashfs mount the given root filesystem files.
+// media's files (Image, rootfs.cpio, the standalone GRUB and a zstd rootfs
+// squashfs holding the given root filesystem files). A squashfs mount
+// fails, as on stock JetPack (no zstd).
 func arm64Handoff(t *testing.T, r *Report, rootfs map[string]string) (*Handoff, *fakeSys, string) {
 	t.Helper()
 	root := t.TempDir()
 	x, fs := newFakeHandoff(t, root, r)
 	x.Host.GOARCH = "arm64"
+	img := sqfstest.Image(t, sqfstest.Zstd(), rootfs, nil)
 	x.Run = func(_ context.Context, name string, args ...string) error {
 		fs.calls = append(fs.calls, name+" "+strings.Join(args, " "))
 		if name != "mount" {
 			return nil
 		}
-		dir := args[len(args)-1]
-		files := rootfs
-		if args[1] == "iso9660" {
-			files = map[string]string{"Image": "ARMd\x64kernel", "rootfs.cpio": "070701initrd", "EFI/BOOT/BOOTAA64.EFI": "MZgrub", "assets/rootfs.squashfs": "hsqs"}
+		if args[1] != "iso9660" {
+			return errors.New("mount: wrong fs type, bad option, bad superblock on /dev/loop1")
 		}
-		for n, v := range files {
-			p := filepath.Join(dir, n)
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-				return err
-			}
-			if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
-				return err
-			}
-		}
-		return nil
+		return writeISOAssets(args[len(args)-1], map[string]string{"Image": "ARMd\x64kernel", "rootfs.cpio": "070701initrd",
+			"EFI/BOOT/BOOTAA64.EFI": "MZgrub", "assets/rootfs.squashfs": sqfsMarker}, img)
 	}
 	return x, fs, root
 }
@@ -208,7 +203,7 @@ func TestMediaTegra(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	// x86: the release file is not read even when present.
-	xr, _ := layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": "hsqs"}, `{"boot_bytes":629145600}`, false)
+	xr, _ := layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": sqfsMarker}, `{"boot_bytes":629145600}`, false)
 	if m, err := xr.Media(context.Background(), &Staged{InstallerPath: "/var/lib/admrl-onboard/installer.iso"}); err != nil || m.BootBytes != 600*MiB || m.L4TRelease != "" || m.DriverLibraries != nil {
 		t.Fatalf("x86 %+v %v", m, err)
 	}

@@ -72,7 +72,7 @@ func (r *onboardRun) tegraMedia(ctx context.Context, dl onboard.BuildDownload) e
 	}
 	m, err := onboardNewHandoff(r.h, rep, r.e.stdout).Media(ctx, st)
 	if m == nil {
-		return fmt.Errorf("read the installer: %w", err)
+		return fmt.Errorf("read the installer: %w. %s", err, r.downloadedNote(dl))
 	}
 	if err != nil {
 		r.warnf("%v", err)

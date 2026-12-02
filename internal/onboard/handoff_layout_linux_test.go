@@ -3,23 +3,67 @@
 package onboard
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qdynamicsco/admrl-cli/internal/onboard/sqfstest"
 )
 
 // The boot slot size comes from the installer ISO's root filesystem
-// (addendum E8): mount the ISO, then its rootfs squashfs, read
-// /etc/admrl/partition-layout.json.
+// (addendum E8): mount the ISO, read /etc/admrl/partition-layout.json from
+// its rootfs squashfs (in Go, never a squashfs mount).
 
-// layoutHandoff fakes the two mounts: the ISO mount gets the given assets,
-// the squashfs mount the given partition-layout.json ("" = none).
+// sqfsMarker in a fake ISO's assets stands for a real squashfs image of
+// the root filesystem (zstd, like Admiral's installer); in a verity
+// manifest "%d" is replaced by that image's size.
+const sqfsMarker = "hsqs"
+
+// verityJunk stands in for the dm-verity hash tree after the squashfs data.
+var verityJunk = bytes.Repeat([]byte("hash-tree-"), 4096)
+
+// writeISOAssets writes assets under dir; every sqfsMarker value becomes
+// img (followed by verityJunk for a .verity. image).
+func writeISOAssets(dir string, assets map[string]string, img []byte) error {
+	for n, v := range assets {
+		p := filepath.Join(dir, n)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return err
+		}
+		b := []byte(v)
+		switch {
+		case v == sqfsMarker:
+			b = img
+			if strings.Contains(n, ".verity.") {
+				b = append(append([]byte{}, img...), verityJunk...)
+			}
+		case strings.Contains(v, "%d"):
+			b = []byte(fmt.Sprintf(v, len(img)))
+		}
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// layoutHandoff fakes the ISO mount: it gets the given assets, whose
+// squashfs holds the given partition-layout.json ("" = none). failSquash
+// makes every squashfs mount fail the way a kernel without the image's
+// compressor does (stock JetPack and zstd).
 func layoutHandoff(t *testing.T, assets map[string]string, layout string, failSquash bool) (*Handoff, *[]string) {
 	t.Helper()
 	x, _ := newFakeHandoff(t, t.TempDir(), &Report{})
+	files := map[string]string{}
+	if layout != "" {
+		files["etc/admrl/partition-layout.json"] = layout
+	}
+	img := sqfstest.Image(t, sqfstest.Zstd(), files, nil)
 	var calls []string
 	x.Run = func(_ context.Context, name string, args ...string) error {
 		calls = append(calls, name+" "+strings.Join(args, " "))
@@ -29,19 +73,12 @@ func layoutHandoff(t *testing.T, assets map[string]string, layout string, failSq
 		dir := args[len(args)-1]
 		switch args[1] {
 		case "iso9660":
-			for n, v := range assets {
-				p := filepath.Join(dir, n)
-				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-					return err
-				}
-				if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
-					return err
-				}
-			}
+			return writeISOAssets(dir, assets, img)
 		case "squashfs":
 			if failSquash {
-				return errors.New("unknown filesystem type 'squashfs'")
+				return errors.New("mount: wrong fs type, bad option, bad superblock on /dev/loop1")
 			}
+			// HEAD's squashfs mount: unpack the image's layout.
 			if layout != "" {
 				p := filepath.Join(dir, "etc/admrl/partition-layout.json")
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -57,23 +94,23 @@ func layoutHandoff(t *testing.T, assets map[string]string, layout string, failSq
 
 func TestBootBytesFromISO(t *testing.T) {
 	st := &Staged{InstallerPath: "/dev/sdb", InstallerOffset: MiB, InstallerSize: 5000}
-	verity := map[string]string{"assets/rootfs.verity.squashfs": "hsqs", "assets/verity-manifest.txt": "modules|ab|100\nrootfs|cd|409600\n"}
+	verity := map[string]string{"assets/rootfs.verity.squashfs": sqfsMarker, "assets/verity-manifest.txt": "modules|ab|100\nrootfs|cd|%d\n"}
 
 	x, calls := layoutHandoff(t, verity, `{"boot_bytes":1073741824}`, false)
 	got, err := x.BootBytes(context.Background(), st)
 	if err != nil || got != GiB {
 		t.Fatalf("verity rootfs: %d %v", got, err)
 	}
+	// Only the ISO is mounted (and unmounted); the squashfs is read in Go.
 	c := *calls
-	if len(c) != 4 || !strings.HasPrefix(c[0], "mount -t iso9660 -o ro,loop,offset=1048576,sizelimit=5000 ") ||
-		!strings.HasPrefix(c[1], "mount -t squashfs -o ro,loop,sizelimit=409600 ") || !strings.HasSuffix(c[1], "/rootfs") ||
-		!strings.HasSuffix(c[2], "/rootfs") || !strings.HasPrefix(c[2], "umount ") || !strings.HasSuffix(c[3], "/iso") {
+	if len(c) != 2 || !strings.HasPrefix(c[0], "mount -t iso9660 -o ro,loop,offset=1048576,sizelimit=5000 ") ||
+		!strings.HasPrefix(c[1], "umount ") || !strings.HasSuffix(c[1], "/iso") {
 		t.Fatalf("calls %q", c)
 	}
 
-	x, calls = layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": "hsqs"}, `{"boot_bytes":629145600}`, false)
+	x, calls = layoutHandoff(t, map[string]string{"assets/rootfs.squashfs": sqfsMarker}, `{"boot_bytes":629145600}`, false)
 	if got, err := x.BootBytes(context.Background(), &Staged{InstallerPath: "/var/lib/admrl-onboard/installer.iso"}); err != nil || got != 600*MiB ||
-		!strings.HasPrefix((*calls)[1], "mount -t squashfs -o ro,loop ") {
+		len(*calls) != 2 || !strings.HasPrefix((*calls)[0], "mount -t iso9660 -o ro,loop ") {
 		t.Fatalf("plain rootfs: %d %v %q", got, err, *calls)
 	}
 
@@ -85,14 +122,16 @@ func TestBootBytesFromISO(t *testing.T) {
 	for name, c := range map[string]struct {
 		assets map[string]string
 		layout string
-		fail   bool
 		want   string
 	}{
-		"invalid":   {verity, `{"boot_bytes":12}`, false, "boot_bytes 12"},
-		"no rootfs": {map[string]string{"bzImage": "k"}, "", false, "no root filesystem image"},
-		"squashfs":  {verity, "", true, "mount the installer root filesystem"},
+		"invalid":   {verity, `{"boot_bytes":12}`, "boot_bytes 12"},
+		"no rootfs": {map[string]string{"bzImage": "k"}, "", "no root filesystem image"},
+		"not squashfs": {map[string]string{"assets/rootfs.squashfs": "hsqs but not an image"},
+			"", "read the installer root filesystem assets/rootfs.squashfs: not a squashfs image (too short)"},
+		"bad magic": {map[string]string{"assets/rootfs.squashfs": strings.Repeat("x", 200)},
+			"", "read the installer root filesystem assets/rootfs.squashfs: not a squashfs image"},
 	} {
-		x, _ := layoutHandoff(t, c.assets, c.layout, c.fail)
+		x, _ := layoutHandoff(t, c.assets, c.layout, false)
 		if _, err := x.BootBytes(context.Background(), st); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
