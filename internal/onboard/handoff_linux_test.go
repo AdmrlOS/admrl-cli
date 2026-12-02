@@ -90,6 +90,46 @@ func TestExtractAndKexec(t *testing.T) {
 	}
 }
 
+// Under systemd the switch goes through `systemctl kexec`, never the
+// system call: only systemd disarms the hardware watchdog it holds before
+// the kexec (stock JetPack: Tegra WDT, 2 min; the installer kernel cannot
+// feed it and the board resets mid-install).
+func TestKexecUnderSystemd(t *testing.T) {
+	root := t.TempDir()
+	x, fs := newFakeHandoff(t, root, &Report{})
+	b, err := x.Extract(context.Background(), &Staged{InstallerPath: "/var/lib/admrl-onboard/installer.iso", Cmdline: "rw admrl.onboard=1,0,4096,ab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x.LookPath = func(string) (string, error) { return "/usr/bin/systemctl", nil }
+	fs.calls = nil
+	if err := x.Kexec(b); err != nil {
+		t.Fatalf("kexec: %v", err)
+	}
+	if strings.Join(fs.calls, ",") != "kexec_file_load,sync,systemctl kexec" || len(fs.restart) != 0 || !x.Loaded {
+		t.Fatalf("calls %v restart %v loaded %v", fs.calls, fs.restart, x.Loaded)
+	}
+	// systemd without systemctl: refuse rather than kexec past systemd.
+	x.LookPath = func(string) (string, error) { return "", errors.New("not found") }
+	fs.calls = nil
+	if err := x.Kexec(b); err == nil || errors.Is(err, ErrKexecLoad) || len(fs.restart) != 0 {
+		t.Fatalf("no systemctl: %v calls %v restart %v", err, fs.calls, fs.restart)
+	}
+	// systemctl kexec refused: an error, still no system call.
+	x.LookPath = func(string) (string, error) { return "/usr/bin/systemctl", nil }
+	x.Run = func(_ context.Context, name string, args ...string) error {
+		fs.calls = append(fs.calls, name+" "+strings.Join(args, " "))
+		return errors.New("Failed to start kexec.target")
+	}
+	fs.calls = nil
+	if err := x.Kexec(b); err == nil || !strings.Contains(err.Error(), "kexec.target") || len(fs.restart) != 0 {
+		t.Fatalf("refused: %v calls %v restart %v", err, fs.calls, fs.restart)
+	}
+}
+
 func TestInstallBootNext(t *testing.T) {
 	root := t.TempDir()
 	g, _ := ParseGUID(testGUID)

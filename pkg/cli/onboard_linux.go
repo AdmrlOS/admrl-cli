@@ -473,7 +473,10 @@ func (r *onboardRun) handoff(ctx context.Context, staged *onboard.Staged) error 
 		r.out("Switching into the installer (kexec). This session ends now; follow progress on the console or in the dashboard.")
 		err := x.Kexec(boot)
 		r.handedOff = x.Loaded
-		if err == nil || r.f.handoff == onboard.HandoffKexec || !r.rep.BootNextOK || !errors.Is(err, onboard.ErrKexecLoad) {
+		if err == nil {
+			return nil // systemd is stopping the system and switches into the installer
+		}
+		if r.f.handoff == onboard.HandoffKexec || !r.rep.BootNextOK || !errors.Is(err, onboard.ErrKexecLoad) {
 			return r.fail(fmt.Errorf("kexec: %w", err))
 		}
 		fmt.Fprintf(r.e.stderr, "warning: %v; falling back to a UEFI BootNext restart\n", err)

@@ -375,8 +375,20 @@ func copyFile(src, dst string) error {
 // may fall back to BootNext.
 var ErrKexecLoad = errors.New("kexec load refused")
 
-// Kexec loads the installer kernel and switches to it. It only returns on
-// failure.
+// systemdBooted reports whether systemd is PID 1 (sd_booted(3)).
+func (x *Handoff) systemdBooted() bool {
+	fi, err := os.Stat(x.Host.P("/run/systemd/system"))
+	return err == nil && fi.IsDir()
+}
+
+// Kexec loads the installer kernel and switches to it. Under systemd the
+// switch is `systemctl kexec` and Kexec returns nil once systemd accepted
+// it: systemd stops the system and disarms the hardware watchdog it holds
+// (KExecWatchdogSec=0) before the kexec. The kexec system call alone
+// leaves that watchdog running into the installer kernel, which has no
+// driver to feed it, and the board resets mid-install (stock JetPack arms
+// the Tegra WDT with a 2 minute timeout). Without systemd it is the
+// system call, and Kexec only returns on failure.
 func (x *Handoff) Kexec(b *Boot) error {
 	kf, err := os.Open(b.Kernel) // #nosec G304 -- extracted by Extract
 	if err != nil {
@@ -393,6 +405,17 @@ func (x *Handoff) Kexec(b *Boot) error {
 	}
 	x.Loaded = true
 	x.Sync()
+	if x.systemdBooted() {
+		// No fallback to the system call: under systemd it would carry an
+		// armed watchdog into the installer.
+		if p, err := x.LookPath("systemctl"); err != nil || p == "" {
+			return errors.New("switch to the installer kernel: systemd is running but systemctl was not found")
+		}
+		if err := x.Run(context.Background(), "systemctl", "kexec"); err != nil {
+			return fmt.Errorf("switch to the installer kernel: %w", err)
+		}
+		return nil
+	}
 	if err := x.Restart(unix.LINUX_REBOOT_CMD_KEXEC); err != nil {
 		return fmt.Errorf("switch to the installer kernel: %w", err)
 	}
