@@ -115,7 +115,7 @@ func TestVerifyIndex(t *testing.T) {
 func TestEmbeddedKeys(t *testing.T) {
 	want := map[string]map[string]string{
 		"prod":    {"gh-prod-v1": "6xLjPmxojKIl98JmtvFMmUWNz6jQtY_X7stLRYuQOAM"},
-		"staging": {"gh-staging-v1": "L/nf74ZVxAxQWfikApRNQHCbZR5pAPziOP1hO0mv5eE=", "buildserv-staging-v1": "D7wnRXB8m/phNuA76woBfiNg3+p+/kb3fenAk2VI1N4=", "buildserv-staging-bsp-v1": "tfxnvSoHaRbBKupY0qUECECvkWHt22+QjZflS0iqqDU="},
+		"staging": {"gh-staging-v1": "L/nf74ZVxAxQWfikApRNQHCbZR5pAPziOP1hO0mv5eE=", "gh-staging-v2": "SIHmViNz+tE3RJWAKn38P4wxsjl+XehwQ7tgtNSFnfo=", "buildserv-staging-v1": "D7wnRXB8m/phNuA76woBfiNg3+p+/kb3fenAk2VI1N4=", "buildserv-staging-bsp-v1": "tfxnvSoHaRbBKupY0qUECECvkWHt22+QjZflS0iqqDU="},
 	}
 	got := map[string]map[string]ed25519.PublicKey{"prod": ProductionKeys, "staging": StagingKeys}
 	for env, keys := range want {

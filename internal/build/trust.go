@@ -25,9 +25,12 @@ var (
 	ProductionKeys = mustKeys(map[string]string{
 		"gh-prod-v1": "6xLjPmxojKIl98JmtvFMmUWNz6jQtY_X7stLRYuQOAM",
 	})
-	// StagingKeys: admiral-k8s-config staging RELEASE_SIGNING_KEYS.
+	// StagingKeys: admiral-k8s-config staging RELEASE_SIGNING_KEYS and the
+	// Ed25519 keys of RELEASE_TRUST_KEYS.
 	StagingKeys = mustKeys(map[string]string{
-		"gh-staging-v1":            "L/nf74ZVxAxQWfikApRNQHCbZR5pAPziOP1hO0mv5eE=",
+		"gh-staging-v1": "L/nf74ZVxAxQWfikApRNQHCbZR5pAPziOP1hO0mv5eE=",
+		// Ed25519 member of the staging triple signer.
+		"gh-staging-v2":            "SIHmViNz+tE3RJWAKn38P4wxsjl+XehwQ7tgtNSFnfo=",
 		"buildserv-staging-v1":     "D7wnRXB8m/phNuA76woBfiNg3+p+/kb3fenAk2VI1N4=",
 		"buildserv-staging-bsp-v1": "tfxnvSoHaRbBKupY0qUECECvkWHt22+QjZflS0iqqDU=",
 	})
