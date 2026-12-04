@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/netip"
 	"sort"
 	"sync"
 	"time"
@@ -174,12 +173,8 @@ type LANListenConfig struct {
 	// 8); PerSource bounds new handshakes per source address per minute
 	// (default 10; a failed Auth counts double).
 	MaxPreAuth, PerSource int
-	// AllowSource, if set, refuses connections whose (Retry-validated)
-	// source address it rejects, before any handshake work (spec/lan.md
-	// 6.2: nothing from the workload subnet is served).
-	AllowSource func(netip.Addr) bool
-	Logger      *slog.Logger
-	Now         func() time.Time
+	Logger                *slog.Logger
+	Now                   func() time.Time
 }
 
 // LANListener is a shared LAN QUIC listener (spec/lan.md section 6.2): one
@@ -313,17 +308,6 @@ func (l *LANListener) now() time.Time {
 	return time.Now()
 }
 
-// sourceAllowed applies f to a's IP (IPv4-mapped addresses unmapped); an
-// address that is not a UDP address is refused.
-func sourceAllowed(f func(netip.Addr) bool, a net.Addr) bool {
-	u, ok := a.(*net.UDPAddr)
-	if !ok {
-		return false
-	}
-	ip, ok := netip.AddrFromSlice(u.IP)
-	return ok && f(ip.Unmap())
-}
-
 func hostOf(a net.Addr) string {
 	if u, ok := a.(*net.UDPAddr); ok {
 		return u.IP.String()
@@ -361,9 +345,6 @@ func (l *LANListener) connContext(ctx context.Context, info *quic.ClientInfo) (c
 	delete(l.est, info)
 	if l.closed {
 		return nil, errors.New("closed")
-	}
-	if f := l.cfg.AllowSource; f != nil && !sourceAllowed(f, info.RemoteAddr) {
-		return nil, errors.New("source not allowed")
 	}
 	if l.pending >= l.cfg.MaxPreAuth {
 		return nil, errors.New("pre-auth limit")

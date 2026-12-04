@@ -19,8 +19,5 @@ func (c *Conn) Identity() IdentityInfo {
 	default:
 	}
 	g := c.cfg.initial
-	copyKey := func(p identity.PublicKey) identity.PublicKey {
-		return identity.PublicKey{Ed25519: append([]byte(nil), p.Ed25519...), MLDSA65: append([]byte(nil), p.MLDSA65...)}
-	}
-	return IdentityInfo{SID: g.SID, IssuerKID: g.IssuerKID, Verified: true, Client: copyKey(g.ClientPub), Device: copyKey(g.DevicePub), Issuer: copyKey(g.IssuerPub)}
+	return IdentityInfo{SID: g.SID, IssuerKID: g.IssuerKID, Verified: true, Client: g.ClientPub.Clone(), Device: g.DevicePub.Clone(), Issuer: g.IssuerPub.Clone()}
 }

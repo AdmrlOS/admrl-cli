@@ -143,8 +143,8 @@ func (p *PreparedCandidates) gatherSrflx(ctx context.Context, n transport.Net, u
 		if mapped.GetFrom(r) != nil {
 			return
 		}
-		base := c.LocalAddr().(*net.UDPAddr)
-		cand, e := ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{Network: "udp4", Address: mapped.IP.String(), Port: mapped.Port, Component: 1, RelAddr: base.IP.String(), RelPort: base.Port})
+		// Like pion, signal no base (RFC 8839 section 5.1); Transfer records it locally.
+		cand, e := ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{Network: "udp4", Address: mapped.IP.String(), Port: mapped.Port, Component: 1, RelAddr: "0.0.0.0", RelPort: 9})
 		if e != nil || ctx.Err() != nil {
 			return
 		}
@@ -216,6 +216,11 @@ func (p *PreparedCandidates) Transfer(ctx context.Context, dst *ICEPath) error {
 		var c net.PacketConn = s.conn
 		if dst.sockets != nil {
 			c = dst.sockets.wrapUDP(s.conn)
+			if is, ok := c.(*iceSocket); ok && s.cand.Type() == ice.CandidateTypeServerReflexive {
+				if a, ok := candidateAddr(s.cand); ok {
+					dst.sockets.setBase(a, is.LocalAddr().String())
+				}
+			}
 		}
 		if err := dst.agent.AddVirtualCandidate(s.cand, c); err != nil {
 			_ = c.Close()

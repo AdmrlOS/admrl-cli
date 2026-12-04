@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
 )
 
 // backendClientPub and backendRemoteBody mirror the admiral backend's
@@ -30,6 +32,7 @@ type backendRemoteBody struct {
 	ClientPub *backendClientPub `json:"client_pub"`
 	NATSPub   string            `json:"nats_pub,omitempty"`
 	Service   string            `json:"service,omitempty"` // exec only, multi-service sets
+	Versions  []uint64          `json:"versions,omitempty"`
 }
 
 func strictDecode(raw []byte, dst any) error {
@@ -78,9 +81,9 @@ func TestRemoteSessionBodiesMatchBackendContract(t *testing.T) {
 		path string
 		keys []string // exact top-level JSON keys
 	}{
-		{"/v1/cli/workload/exec/session", []string{"client_pub", "device_id", "pub_key"}},
-		{"/v1/cli/dev/session", []string{"client_pub", "device_id", "pub_key"}},
-		{"/v1/cli/files/session", []string{"client_pub", "device_id", "pub_key"}},
+		{"/v1/cli/workload/exec/session", []string{"client_pub", "device_id", "pub_key", "versions"}},
+		{"/v1/cli/dev/session", []string{"client_pub", "device_id", "pub_key", "versions"}},
+		{"/v1/cli/files/session", []string{"client_pub", "device_id", "pub_key", "versions"}},
 	} {
 		r := seen[i]
 		if r.path != tc.path {
@@ -90,7 +93,7 @@ func TestRemoteSessionBodiesMatchBackendContract(t *testing.T) {
 		if err := strictDecode(r.raw, &b); err != nil {
 			t.Fatalf("#%d backend would reject %s: %v", i, r.raw, err)
 		}
-		if b.DeviceID != "dev" || b.PubKey != keys.NATS || b.NATSPub != "" {
+		if b.DeviceID != "dev" || b.PubKey != keys.NATS || b.NATSPub != "" || !slices.Equal(b.Versions, []uint64{rescue.GrantVersion, rescue.GrantVersionTagged}) {
 			t.Errorf("#%d body %+v", i, b)
 		}
 		if b.ClientPub == nil || b.ClientPub.Ed25519 != ed || b.ClientPub.MLDSA65 != ml {

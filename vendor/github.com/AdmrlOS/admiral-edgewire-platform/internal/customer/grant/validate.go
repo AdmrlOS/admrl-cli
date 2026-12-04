@@ -2,9 +2,11 @@ package grant
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
 	"github.com/fxamacker/cbor/v2"
 )
 
@@ -13,14 +15,25 @@ var topKeys = []string{"v", "rev", "application", "sid", "org", "dev", "principa
 
 // DecodeStructure is spec/grant.md section 3 rule 1: the bytes are a CBOR map
 // without duplicate keys that has exactly the keys of section 1.1 (nested maps
-// too) and the right types. It checks nothing else.
+// too, public keys in the form of the grant's version) and the right types.
+// A grant whose v is not a supported version fails first with a
+// *VersionError (wrapping ErrInvalid). It checks nothing else.
 func DecodeStructure(b []byte) (*Grant, error) {
 	var raw map[string]cbor.RawMessage
 	if err := Unmarshal(b, &raw); err != nil {
 		return nil, bad("decode: %v", err)
 	}
+	var v uint64
+	if Unmarshal(raw["v"], &v) == nil && v != Version && v != VersionTagged {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, &VersionError{Object: "grant", V: v})
+	}
 	if err := exactKeys(raw, topKeys...); err != nil {
 		return nil, err
+	}
+	for _, key := range []string{"client_pub", "device_pub"} {
+		if err := identity.CheckEncoding(raw[key], v == VersionTagged); err != nil {
+			return nil, bad("%s: %v", key, err)
+		}
 	}
 	for _, sub := range []struct {
 		key  string
@@ -29,8 +42,6 @@ func DecodeStructure(b []byte) (*Grant, error) {
 		{"paths", []string{"relay"}},
 		{"limits", []string{"mbps", "streams"}},
 		{"liveness", []string{"ice_keepalive_ms", "ice_disconnected_min_ms", "ice_disconnected_max_ms", "restart_grace_ms"}},
-		{"client_pub", []string{"ed25519", "mldsa65"}},
-		{"device_pub", []string{"ed25519", "mldsa65"}},
 	} {
 		var m map[string]cbor.RawMessage
 		if err := Unmarshal(raw[sub.key], &m); err != nil {
@@ -86,8 +97,8 @@ func DecodeSigned(s SignedGrant) (*Grant, error) {
 func (g *Grant) Validate() error {
 	// Rule 3: version, application, scope, before anything is dispatched.
 	switch {
-	case g.V != Version:
-		return bad("unsupported version %d", g.V)
+	case !Supported(g.V):
+		return fmt.Errorf("%w: %w", ErrInvalid, &VersionError{Object: "grant", V: uint64(g.V)}) // #nosec G115 -- error text only
 	case g.Application != ApplicationWorkloadForward:
 		return bad("unknown application %q", g.Application)
 	case g.Scope != ScopeStandard:
@@ -127,11 +138,12 @@ func (g *Grant) Validate() error {
 	if g.NBF <= 0 || g.EXP <= g.NBF || g.EXP-g.NBF > int64(MaxLifetime/time.Second) {
 		return bad("bad validity window")
 	}
-	// Rule 7: key lengths.
-	if g.ClientPub.Validate() != nil {
+	// Rule 7: key lengths, and the key form of the version.
+	tagged := g.V == VersionTagged
+	if g.ClientPub.Validate() != nil || g.ClientPub.Tagged() != tagged {
 		return bad("bad client_pub")
 	}
-	if g.DevicePub.Validate() != nil {
+	if g.DevicePub.Validate() != nil || g.DevicePub.Tagged() != tagged {
 		return bad("bad device_pub")
 	}
 	return nil

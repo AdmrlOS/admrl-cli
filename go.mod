@@ -3,15 +3,15 @@ module github.com/qdynamicsco/admrl-cli
 go 1.27.4
 
 require (
-	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261123060010-d2c123aabdd6
-	github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa
+	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261204143144-ebec4669e0df
+	github.com/AdmrlOS/edgewire v0.0.0-20261204130254-01240734ec52
 	github.com/diskfs/go-diskfs v1.9.4
 	github.com/fxamacker/cbor/v2 v2.9.6
 	github.com/nats-io/jwt/v2 v2.8.2
 	github.com/nats-io/nats-server/v2 v2.15.1
 	github.com/nats-io/nats.go v1.54.0
 	github.com/nats-io/nkeys v0.4.16
-	github.com/pion/ice/v4 v4.4.7
+	github.com/pion/ice/v4 v4.4.10
 	github.com/qdynamicsco/admrl-core v0.1.12
 	github.com/qdynamicsco/admrl-core/compose v0.1.4
 	github.com/spf13/cobra v1.10.2
@@ -50,4 +50,4 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 )
 
-replace github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa => github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa
+replace github.com/AdmrlOS/edgewire v0.0.0-20261204130254-01240734ec52 => github.com/AdmrlOS/edgewire-dev v0.0.0-20261204130254-01240734ec52

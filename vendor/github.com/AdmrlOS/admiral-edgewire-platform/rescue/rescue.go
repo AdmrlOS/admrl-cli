@@ -29,6 +29,18 @@ const (
 )
 
 type MintParams = engine.MintParams
+
+// Rescue grant versions: GrantVersion for two ML-DSA-65 keys,
+// GrantVersionTagged when either key is not; GrantVersionFor picks. MintGrant
+// chooses by itself; a control plane uses these to refuse a client that does
+// not read the version the keys need before it mints.
+const (
+	GrantVersion       = engine.Version
+	GrantVersionTagged = engine.VersionTagged
+)
+
+var GrantVersionFor = engine.VersionFor
+
 type Options = client.Options
 type HostOptions = server.Options
 type Target = stdio.Target

@@ -27,9 +27,12 @@ const (
 	DomainCredential = "edgewire-lan-cred"
 )
 
-// Bounds (spec/lan.md sections 1 to 3).
+// Bounds (spec/lan.md sections 1 to 3). Version bodies carry their public
+// key in the legacy form {ed25519, mldsa65}; VersionTagged bodies carry it in
+// the tagged form {ed25519, pq} and are issued when the key is not ML-DSA-65.
 const (
 	Version         = 1
+	VersionTagged   = 2
 	MaxSignedBytes  = 32 << 10 // CBOR size of a LAN Signed envelope
 	MaxCertLifetime = 2678400  // 31 d
 	MaxCredLifetime = 2592000  // 30 d
@@ -81,7 +84,7 @@ func fail(sentinel error, format string, a ...any) error {
 	return fmt.Errorf("%w: %s", sentinel, fmt.Sprintf(format, a...))
 }
 
-// DeviceCert is the device certificate body v1 (spec/lan.md section 2.1).
+// DeviceCert is the device certificate body v1 or v2 (spec/lan.md section 2.1).
 type DeviceCert struct {
 	V         uint64             `cbor:"v" json:"v"`
 	Dev       string             `cbor:"dev" json:"dev"`
@@ -102,7 +105,7 @@ type Limits struct {
 	Sessions uint64 `cbor:"sessions" json:"sessions"`
 }
 
-// Credential is the LAN credential body v1 (spec/lan.md section 3.1).
+// Credential is the LAN credential body v1 or v2 (spec/lan.md section 3.1).
 type Credential struct {
 	V           uint64             `cbor:"v" json:"v"`
 	ID          string             `cbor:"id" json:"id"`
@@ -173,6 +176,40 @@ func array(raw map[string]cbor.RawMessage, key string) error {
 	return nil
 }
 
+// pubKey requires raw[key] to be a public key map in the form of the body's
+// version (raw["v"]); an absent key is reported by the strict decoder.
+func pubKey(raw map[string]cbor.RawMessage, key string) error {
+	v, ok := raw[key]
+	if !ok {
+		return nil
+	}
+	var ver uint64
+	_ = wirecodec.Unmarshal(raw["v"], &ver)
+	if err := identity.CheckEncoding(v, ver == VersionTagged); err != nil {
+		return fail(ErrMalformed, "%s: %v", key, err)
+	}
+	return nil
+}
+
+// checkForm requires a known version whose key form matches pub.
+func checkForm(v uint64, pub identity.PublicKey, object string) error {
+	if v != Version && v != VersionTagged {
+		return fmt.Errorf("%w: %w", ErrBounds, &grant.VersionError{Object: object, V: v})
+	}
+	if pub.Tagged() != (v == VersionTagged) {
+		return fail(ErrBounds, "v %d with a key in the other form", v)
+	}
+	return nil
+}
+
+// versionFor is the body version for pub, with pub in that version's form.
+func versionFor(pub identity.PublicKey) (uint64, identity.PublicKey) {
+	if l, ok := pub.LegacyForm(); ok {
+		return Version, l
+	}
+	return VersionTagged, pub.TaggedForm()
+}
+
 func decodeBody(body []byte, v any, keys []string, check func(map[string]cbor.RawMessage) error) error {
 	var raw map[string]cbor.RawMessage
 	if err := wirecodec.Unmarshal(body, &raw); err != nil {
@@ -191,7 +228,7 @@ func decodeBody(body []byte, v any, keys []string, check func(map[string]cbor.Ra
 func DecodeDeviceCert(body []byte) (*DeviceCert, error) {
 	var c DeviceCert
 	err := decodeBody(body, &c, certKeys, func(raw map[string]cbor.RawMessage) error {
-		return nested(raw, "device_pub", "ed25519", "mldsa65")
+		return pubKey(raw, "device_pub")
 	})
 	if err != nil {
 		return nil, err
@@ -211,7 +248,7 @@ func DecodeCredential(body []byte) (*Credential, error) {
 		if err := nested(raw, "limits", "mbps", "streams", "sessions"); err != nil {
 			return err
 		}
-		return nested(raw, "holder_pub", "ed25519", "mldsa65")
+		return pubKey(raw, "holder_pub")
 	})
 	if err != nil {
 		return nil, err
@@ -221,9 +258,10 @@ func DecodeCredential(body []byte) (*Credential, error) {
 
 // Check is spec/lan.md section 4.2 rule 2 without the time and issuer rules.
 func (c *DeviceCert) Check() error {
+	if err := checkForm(c.V, c.DevicePub, "device certificate"); err != nil {
+		return err
+	}
 	switch {
-	case c.V != Version:
-		return fail(ErrBounds, "v %d", c.V)
 	case c.Scope != grant.ScopeStandard:
 		return fail(ErrBounds, "scope %q", c.Scope)
 	case !grant.ValidUUID(c.Dev), !grant.ValidUUID(c.Org), c.Fleet != "" && !grant.ValidUUID(c.Fleet):
@@ -267,9 +305,10 @@ func checkTargets(t []string) error {
 
 // Check is spec/lan.md section 4.1 rules 3 and 4 (formats and lifetime).
 func (c *Credential) Check() error {
+	if err := checkForm(c.V, c.HolderPub, "LAN credential"); err != nil {
+		return err
+	}
 	switch {
-	case c.V != Version:
-		return fail(ErrBounds, "v %d", c.V)
 	case c.Application != grant.ApplicationWorkloadForward:
 		return fail(ErrBounds, "application %q", c.Application)
 	case c.Scope != grant.ScopeStandard:
@@ -393,8 +432,12 @@ func (i *Issuer) sign(domain string, body any, exp int64) (Signed, error) {
 	return o, checkSize(o)
 }
 
-// SignCert signs a device certificate; it refuses exp > IC.exp.
+// SignCert signs a device certificate; it refuses exp > IC.exp. A v1 or v2
+// body gets the version its device key calls for (v2 unless ML-DSA-65).
 func (i *Issuer) SignCert(c DeviceCert) (Signed, error) {
+	if c.V == Version || c.V == VersionTagged {
+		c.V, c.DevicePub = versionFor(c.DevicePub)
+	}
 	if err := c.Check(); err != nil {
 		return Signed{}, err
 	}
@@ -402,8 +445,12 @@ func (i *Issuer) SignCert(c DeviceCert) (Signed, error) {
 }
 
 // SignCred signs a LAN credential; it refuses exp > IC.exp. nil lists are
-// encoded as empty arrays.
+// encoded as empty arrays. A v1 or v2 body gets the version its holder key
+// calls for (v2 unless ML-DSA-65).
 func (i *Issuer) SignCred(c Credential) (Signed, error) {
+	if c.V == Version || c.V == VersionTagged {
+		c.V, c.HolderPub = versionFor(c.HolderPub)
+	}
 	for _, p := range []*[]string{&c.Devs, &c.Fleets} {
 		if *p == nil {
 			*p = []string{}

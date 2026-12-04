@@ -9,6 +9,7 @@ import (
 
 	"github.com/AdmrlOS/edgewire/internal/grant"
 	"github.com/AdmrlOS/edgewire/internal/identity"
+	"github.com/AdmrlOS/edgewire/internal/sigalg"
 )
 
 // DefaultMaxCertified is the number of certified issuer entries kept per
@@ -38,6 +39,9 @@ type Root struct {
 	Scope    string
 	Pub      identity.PublicKey
 	NotAfter int64 // 0 = no bound from the entry
+	// Keys are the entry's further keys (grant.TrustEntry.Keys): a version 2
+	// object needs a signature under each, and version 1 is refused.
+	Keys []sigalg.Key
 }
 
 // State is the revocation state a verifier persists with its trust cache
@@ -102,11 +106,15 @@ func New(cfg grant.TrustConfig, opts Options) (*Chain, error) {
 		if err != nil || grant.KID(pub) != e.KID {
 			return nil, fail(ErrMalformed, "root %q", e.KID)
 		}
+		extra, err := e.ExtraKeys()
+		if err != nil {
+			return nil, fail(ErrMalformed, "root %q: %v", e.KID, err)
+		}
 		if !c.inScope(e.Scope) {
 			c.excluded[e.KID] = e.Scope
 			continue
 		}
-		c.roots[e.KID] = Root{Scope: e.Scope, Pub: pub, NotAfter: e.NotAfter}
+		c.roots[e.KID] = Root{Scope: e.Scope, Pub: pub, NotAfter: e.NotAfter, Keys: extra}
 	}
 	for _, e := range cfg.Legacy {
 		if !c.inScope(e.Scope) {
@@ -211,7 +219,7 @@ func (c *Chain) root(o SignedObject, domain string, now int64) (Root, error) {
 	if r.NotAfter != 0 && now-Skew >= r.NotAfter {
 		return Root{}, fail(ErrExpired, "root %q past not_after", o.KID)
 	}
-	if err := o.verify(domain, r.Pub); err != nil {
+	if err := o.verifyRoot(domain, r); err != nil {
 		return Root{}, err
 	}
 	return r, nil

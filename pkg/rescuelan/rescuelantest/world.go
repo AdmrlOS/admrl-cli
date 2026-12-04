@@ -123,7 +123,13 @@ func freePort(t testing.TB) int {
 // device's LAN listener on 127.0.0.1.
 func New(t testing.TB, org, dev, fleet string) *World {
 	t.Helper()
-	w := &World{t: t, Org: org, Dev: dev, Fleet: fleet, StdRoot: must(identity.Generate()), ResRoot: must(identity.Generate()), DeviceKey: must(identity.Generate())}
+	return NewWithKey(t, org, dev, fleet, must(identity.Generate()))
+}
+
+// NewWithKey is New for a device holding key (any identity algorithm).
+func NewWithKey(t testing.TB, org, dev, fleet string, key *identity.Keypair) *World {
+	t.Helper()
+	w := &World{t: t, Org: org, Dev: dev, Fleet: fleet, StdRoot: must(identity.Generate()), ResRoot: must(identity.Generate()), DeviceKey: key}
 	now := time.Now()
 	cert := func(root *identity.Keypair, scope string, k *grant.Issuer, days int) trust.SignedObject {
 		return must(trust.SignCert(root, trust.IssuerCert{V: 1, KID: k.KID, Scope: scope, Pub: k.Key.Public(), Serial: 1,

@@ -3,11 +3,14 @@ package meter
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/lancred"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/sigform"
 )
 
 // DomainLANBinding separates LAN binding signatures (spec/lan.md section
@@ -35,6 +38,21 @@ type LANBinding struct {
 	Cert       lancred.Signed `json:"cert"`
 	SigEd25519 []byte         `json:"sig_ed25519"`
 	SigMLDSA65 []byte         `json:"sig_mldsa65"`
+	// SigPQ replaces SigMLDSA65 for a device key that is not ML-DSA-65.
+	SigPQ *sigalg.Sig `json:"sig_pq,omitempty"`
+}
+
+// MarshalJSON is the default encoding, except that a sig_pq binding has no
+// sig_mldsa65 member.
+func (b LANBinding) MarshalJSON() ([]byte, error) {
+	type plain LANBinding
+	if b.SigPQ == nil || b.SigMLDSA65 != nil {
+		return json.Marshal(plain(b))
+	}
+	return json.Marshal(struct {
+		plain
+		SigMLDSA65 []byte `json:"sig_mldsa65,omitempty"` // hides the empty member
+	}{plain: plain(b)})
 }
 
 // lanBindingBody is exactly the signed map of spec/lan.md section 7.2.
@@ -83,7 +101,7 @@ func SignLANBinding(k *identity.Keypair, b *LANBinding) error {
 	if err != nil {
 		return err
 	}
-	b.SigEd25519, b.SigMLDSA65 = sig.Ed25519, sig.MLDSA65
+	b.SigEd25519, b.SigMLDSA65, b.SigPQ = sig.Ed25519, sig.MLDSA65, sig.PQ
 	return nil
 }
 
@@ -108,7 +126,11 @@ func VerifyLANBinding(b LANBinding) (*lancred.DeviceCert, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := identity.Verify(cert.DevicePub, msg, identity.Signature{Ed25519: b.SigEd25519, MLDSA65: b.SigMLDSA65}); err != nil {
+	sig := identity.Signature{Ed25519: b.SigEd25519, MLDSA65: b.SigMLDSA65, PQ: b.SigPQ}
+	if err := sigform.Check(cert.DevicePub, sig); err != nil {
+		return nil, err
+	}
+	if err := identity.Verify(cert.DevicePub, msg, sig); err != nil {
 		return nil, err
 	}
 	return cert, nil

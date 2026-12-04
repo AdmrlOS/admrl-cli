@@ -6,6 +6,14 @@ import (
 	"github.com/AdmrlOS/edgewire"
 )
 
+// codeClientUpgrade is the API's 409 error_code for a session whose device
+// key needs a signed-object version this build does not list in versions.
+const codeClientUpgrade = "client_upgrade_required"
+
+// errClientUpgrade is the one line for codeClientUpgrade. Retrying cannot
+// help, so no caller retries it.
+var errClientUpgrade = errors.New("this device needs a newer version of this CLI: update the CLI and try again")
+
 // Keep the SDK's typed cause while explaining terminal failures to the operator.
 func sdkError(err error) error {
 	var e *edgewire.Error
@@ -24,6 +32,8 @@ func sdkError(err error) error {
 		message = "no permitted EdgeWire path is available"
 	case "session_lost":
 		message = "EdgeWire connection lost; reconnect to resume"
+	case codeClientUpgrade:
+		message = errClientUpgrade.Error()
 	default:
 		return err
 	}

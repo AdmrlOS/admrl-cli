@@ -71,6 +71,8 @@ func CodeFor(err error) session.ErrorCode {
 	switch {
 	case errors.Is(err, grant.ErrExpired):
 		return session.GrantExpired
+	case errors.Is(err, grant.ErrUnsupportedVersion):
+		return session.Unsupported
 	case errors.Is(err, grant.ErrInvalid), errors.Is(err, grant.ErrUnknown):
 		return session.GrantInvalid
 	}

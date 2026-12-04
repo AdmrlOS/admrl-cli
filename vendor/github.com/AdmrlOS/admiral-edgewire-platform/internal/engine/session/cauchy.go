@@ -37,9 +37,7 @@ func (c *cauchyCoder) Encode(data [][]byte) ([][]byte, error) {
 	for r := range p {
 		p[r] = make([]byte, n)
 		for i, d := range data {
-			for j, b := range d {
-				p[r][j] ^= gfMul(c.rows[r][i], b)
-			}
+			gfMulAdd(p[r], d, c.rows[r][i])
 		}
 	}
 	return p, nil
@@ -80,9 +78,7 @@ func (c *cauchyCoder) Reconstruct(data, parity [][]byte) error {
 		rhs := append([]byte(nil), p...)
 		for i, d := range data {
 			if d != nil {
-				for j, v := range d {
-					rhs[j] ^= gfMul(c.rows[r][i], v)
-				}
+				gfMulAdd(rhs, d, c.rows[r][i])
 			}
 		}
 		a = append(a, row)

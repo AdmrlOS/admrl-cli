@@ -1,5 +1,5 @@
-# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261123060010-d2c123aabdd6
-## explicit; go 1.27.2
+# github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261204143144-ebec4669e0df
+## explicit; go 1.27.4
 github.com/AdmrlOS/admiral-edgewire-platform/device
 github.com/AdmrlOS/admiral-edgewire-platform/grant
 github.com/AdmrlOS/admiral-edgewire-platform/identity
@@ -17,6 +17,8 @@ github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/lanauth
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/path
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/session
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sessionpolicy
+github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg
+github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg/slhdsa
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/signal
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/transportcfg
 github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/wirecodec
@@ -31,13 +33,14 @@ github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue/stdio
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuegrant
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuelan
 github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuepolicy
+github.com/AdmrlOS/admiral-edgewire-platform/internal/sigform
 github.com/AdmrlOS/admiral-edgewire-platform/issuer
 github.com/AdmrlOS/admiral-edgewire-platform/local
 github.com/AdmrlOS/admiral-edgewire-platform/meter
 github.com/AdmrlOS/admiral-edgewire-platform/rescue
 github.com/AdmrlOS/admiral-edgewire-platform/signal
 github.com/AdmrlOS/admiral-edgewire-platform/trust
-# github.com/AdmrlOS/edgewire v0.0.0-20261118024828-ae0d27ac22aa => github.com/AdmrlOS/edgewire-dev v0.0.0-20261118024828-ae0d27ac22aa
+# github.com/AdmrlOS/edgewire v0.0.0-20261204130254-01240734ec52 => github.com/AdmrlOS/edgewire-dev v0.0.0-20261204130254-01240734ec52
 ## explicit; go 1.27.2
 github.com/AdmrlOS/edgewire
 github.com/AdmrlOS/edgewire/internal/accounting
@@ -52,6 +55,8 @@ github.com/AdmrlOS/edgewire/internal/lanpolicy
 github.com/AdmrlOS/edgewire/internal/path
 github.com/AdmrlOS/edgewire/internal/session
 github.com/AdmrlOS/edgewire/internal/sessionpolicy
+github.com/AdmrlOS/edgewire/internal/sigalg
+github.com/AdmrlOS/edgewire/internal/sigalg/slhdsa
 github.com/AdmrlOS/edgewire/internal/signal
 github.com/AdmrlOS/edgewire/internal/transportcfg
 github.com/AdmrlOS/edgewire/internal/trustchain
@@ -180,7 +185,7 @@ github.com/pion/dtls/v3/pkg/protocol/alert
 github.com/pion/dtls/v3/pkg/protocol/extension
 github.com/pion/dtls/v3/pkg/protocol/handshake
 github.com/pion/dtls/v3/pkg/protocol/recordlayer
-# github.com/pion/ice/v4 v4.4.7
+# github.com/pion/ice/v4 v4.4.10
 ## explicit; go 1.24.0
 github.com/pion/ice/v4
 github.com/pion/ice/v4/internal/atomic

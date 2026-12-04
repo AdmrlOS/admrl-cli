@@ -5,13 +5,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/packetio"
@@ -23,6 +24,12 @@ type socketNet struct {
 	p       *ICEPath
 	mu      sync.Mutex
 	sockets map[string]*iceSocket
+	// bases maps a server-reflexive or relayed address to the local address
+	// of the socket it was learnt on; turnTCP holds the local addresses of
+	// TURN/TCP and TURNS control connections. Pion signals neither in the
+	// related address (RFC 8839 section 5.1) nor keeps a local copy.
+	bases   map[netip.AddrPort]string
+	turnTCP map[*turnTCPConn]string
 }
 
 type iceSocket struct {
@@ -33,6 +40,7 @@ type iceSocket struct {
 	largeBuffers                                                                          sync.Pool
 	done                                                                                  chan struct{}
 	closeOnce                                                                             sync.Once
+	asked                                                                                 serverRequests
 	recvCalls, recvMessages, groMessages, groSegments, gsoWrites, gsoSegments, queueDrops atomic.Uint64
 }
 
@@ -79,6 +87,213 @@ func (n *socketNet) wrapUDP(c transport.UDPConn) transport.UDPConn {
 	n.mu.Unlock()
 	go s.dispatch()
 	return s
+}
+
+// ListenPacket opens pion's TURN/UDP control sockets; the Allocate answer on
+// each names the relayed address it serves.
+func (n *socketNet) ListenPacket(network, address string) (net.PacketConn, error) {
+	c, err := n.Net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &turnPacketConn{PacketConn: c, owner: n}, nil
+}
+
+type turnPacketConn struct {
+	net.PacketConn
+	owner *socketNet
+	asked serverRequests
+}
+
+func (c *turnPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, a, err := c.PacketConn.ReadFrom(b)
+	if c.asked.waiting.Load() {
+		if advertised, ok := c.asked.answer(b[:n]); ok {
+			c.owner.setBase(advertised, c.LocalAddr().String())
+		}
+	}
+	return n, a, err
+}
+
+func (c *turnPacketConn) WriteTo(b []byte, a net.Addr) (int, error) {
+	c.asked.sent(b)
+	return c.PacketConn.WriteTo(b, a)
+}
+
+func (c *turnPacketConn) Close() error {
+	c.owner.mu.Lock()
+	c.owner.forgetLocked(c.LocalAddr().String())
+	c.owner.mu.Unlock()
+	return c.PacketConn.Close()
+}
+
+// DialTCP opens pion's TURN/TCP and TURNS control connections. Their answers
+// are not readable here (TLS), but pion dials them all without a local
+// address, so they share the routed source address.
+func (n *socketNet) DialTCP(network string, laddr, raddr *net.TCPAddr) (transport.TCPConn, error) {
+	c, err := n.Net.DialTCP(network, laddr, raddr)
+	if err != nil {
+		return nil, err
+	}
+	t := &turnTCPConn{TCPConn: c, owner: n}
+	n.mu.Lock()
+	if n.turnTCP == nil {
+		n.turnTCP = map[*turnTCPConn]string{}
+	}
+	n.turnTCP[t] = c.LocalAddr().String()
+	n.mu.Unlock()
+	return t, nil
+}
+
+type turnTCPConn struct {
+	transport.TCPConn
+	owner *socketNet
+}
+
+func (c *turnTCPConn) Close() error {
+	c.owner.mu.Lock()
+	delete(c.owner.turnTCP, c)
+	c.owner.mu.Unlock()
+	return c.TCPConn.Close()
+}
+
+// learntAddr is the address a server's answer on a socket gives that socket:
+// the XOR-MAPPED-ADDRESS of a plain Binding success (a server-reflexive
+// mapping; ICE check answers carry MESSAGE-INTEGRITY) or the
+// XOR-RELAYED-ADDRESS of an Allocate success (a relayed address).
+func learntAddr(b []byte) (netip.AddrPort, bool) {
+	if !stun.IsMessage(b) || b[0] != 0x01 || (b[1] != 0x01 && b[1] != 0x03) {
+		return netip.AddrPort{}, false
+	}
+	m := &stun.Message{Raw: b}
+	if m.Decode() != nil {
+		return netip.AddrPort{}, false
+	}
+	var a stun.XORMappedAddress
+	switch m.Type {
+	case stun.BindingSuccess:
+		if m.Contains(stun.AttrMessageIntegrity) || a.GetFrom(m) != nil {
+			return netip.AddrPort{}, false
+		}
+	case stun.NewType(stun.MethodAllocate, stun.ClassSuccessResponse):
+		if a.GetFromAs(m, stun.AttrXORRelayedAddress) != nil {
+			return netip.AddrPort{}, false
+		}
+	default:
+		return netip.AddrPort{}, false
+	}
+	ip, ok := netip.AddrFromSlice(a.IP)
+	return netip.AddrPortFrom(ip.Unmap(), uint16(a.Port)), ok
+}
+
+// serverRequests holds the transaction ids of the requests a socket sent to
+// a STUN or TURN server (a Binding that is not an ICE check, an Allocate), so
+// that only their answers name the socket's base. Pion opens new sockets for
+// every gather and closes them on restart (Agent.Restart closes all local
+// candidates), so a socket normally gets one answer; a later answered
+// request would still replace the earlier mapping (setBase).
+type serverRequests struct {
+	waiting atomic.Bool // a request is unanswered: the only check for other packets
+	mu      sync.Mutex
+	ids     [4][stun.TransactionIDSize]byte
+	n       int
+}
+
+// sent notes b if it is such a request. QUIC packets never start with 0x00.
+func (r *serverRequests) sent(b []byte) {
+	if len(b) < 20 || b[0] != 0x00 || (b[1] != 0x01 && b[1] != 0x03) || !stun.IsMessage(b) {
+		return
+	}
+	if b[1] == 0x01 {
+		m := &stun.Message{Raw: b}
+		if m.Decode() != nil || m.Contains(stun.AttrUsername) {
+			return // an ICE connectivity check
+		}
+	}
+	r.mu.Lock()
+	copy(r.ids[r.n%len(r.ids)][:], b[8:20])
+	r.n++
+	r.mu.Unlock()
+	r.waiting.Store(true)
+}
+
+// answer returns the address b gives the socket if b answers a noted request.
+func (r *serverRequests) answer(b []byte) (netip.AddrPort, bool) {
+	a, ok := learntAddr(b)
+	if !ok {
+		return netip.AddrPort{}, false
+	}
+	id := [stun.TransactionIDSize]byte(b[8:20])
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range min(r.n, len(r.ids)) {
+		if r.ids[i] == id {
+			r.n = 0
+			r.waiting.Store(false)
+			return a, true
+		}
+	}
+	return netip.AddrPort{}, false
+}
+
+// setBase records that advertised belongs to the socket at local, replacing
+// that socket's earlier mapping.
+func (n *socketNet) setBase(advertised netip.AddrPort, local string) {
+	n.mu.Lock()
+	if n.bases == nil {
+		n.bases = map[netip.AddrPort]string{}
+	}
+	n.forgetLocked(local)
+	if old, ok := n.bases[advertised]; ok && old != local {
+		local = "" // claimed by two sockets (a forged answer?): unknown
+	}
+	n.bases[advertised] = local
+	n.mu.Unlock()
+}
+
+func (n *socketNet) forgetLocked(local string) {
+	for k, v := range n.bases {
+		if v == local {
+			delete(n.bases, k)
+		}
+	}
+}
+
+// candidateAddr is c's own (advertised) transport address.
+func candidateAddr(c ice.Candidate) (netip.AddrPort, bool) {
+	ip, err := netip.ParseAddr(c.Address())
+	if err != nil || c.Port() <= 0 || c.Port() > 65535 {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(ip.Unmap(), uint16(c.Port())), true
+}
+
+// baseLocked returns the local socket address ("ip:port") behind a
+// server-reflexive or relayed local candidate, or "" when unknown. n.mu held.
+func (n *socketNet) baseLocked(c ice.Candidate) string {
+	if a, ok := candidateAddr(c); ok {
+		if b, ok := n.bases[a]; ok {
+			return b
+		}
+	}
+	if r, ok := c.(*ice.CandidateRelay); !ok || (r.RelayProtocol() != "tcp" && r.RelayProtocol() != "tls") {
+		return ""
+	}
+	base, ip := "", netip.Addr{}
+	for _, a := range n.turnTCP {
+		ap, err := netip.ParseAddrPort(a)
+		if err != nil || (base != "" && ap.Addr() != ip) {
+			return "" // several source addresses: which one is unknown
+		}
+		base, ip = a, ap.Addr()
+	}
+	return base
+}
+
+func (n *socketNet) base(c ice.Candidate) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.baseLocked(c)
 }
 
 // Only this goroutine reads the kernel socket. Pion consumes the STUN queue;
@@ -145,6 +360,12 @@ func (s *iceSocket) deliver(m *ipv4.Message) {
 		s.enqueueDirect(m, 0)
 		return
 	}
+	// One atomic load for every other packet; direct QUIC data returned above.
+	if s.asked.waiting.Load() {
+		if advertised, ok := s.asked.answer(data); ok {
+			s.owner.setBase(advertised, s.UDPConn.LocalAddr().String())
+		}
+	}
 	a, ok := m.Addr.(*net.UDPAddr)
 	if !ok {
 		return
@@ -202,6 +423,13 @@ func (s *iceSocket) ReadFrom(b []byte) (int, net.Addr, error) {
 	return copy(b, frame[18:n]), a, nil
 }
 func (s *iceSocket) Read(b []byte) (int, error) { n, _, e := s.ReadFrom(b); return n, e }
+
+// WriteTo is pion's send path (STUN requests, checks, data before the direct
+// path); a QUIC packet costs one byte compare in sent.
+func (s *iceSocket) WriteTo(b []byte, a net.Addr) (int, error) {
+	s.asked.sent(b)
+	return s.UDPConn.WriteTo(b, a)
+}
 func (s *iceSocket) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
 	n, a, e := s.ReadFrom(b)
 	if a == nil {
@@ -226,6 +454,7 @@ func (s *iceSocket) Close() error {
 	})
 	s.owner.mu.Lock()
 	delete(s.owner.sockets, s.UDPConn.LocalAddr().String())
+	s.owner.forgetLocked(s.UDPConn.LocalAddr().String())
 	s.owner.mu.Unlock()
 	_ = s.ice.Close()
 	return s.UDPConn.Close()
@@ -257,15 +486,9 @@ func (p *ICEPath) lookupSocket() (*iceSocket, *net.UDPAddr) {
 	}
 	p.sockets.mu.Lock()
 	s := p.sockets.sockets[info.Local]
-	// A server-reflexive candidate's advertised port may differ from its base.
+	// A server-reflexive candidate is the NAT's mapping, not a socket address.
 	if s == nil {
-		p.selMu.Lock()
-		l := p.selLocal
-		p.selMu.Unlock()
-		if l != nil && l.RelatedAddress() != nil {
-			a := l.RelatedAddress()
-			s = p.sockets.sockets[net.JoinHostPort(a.Address, fmtPort(a.Port))]
-		}
+		s = p.sockets.sockets[p.sockets.baseLocked(selected)]
 	}
 	p.sockets.mu.Unlock()
 	a, err := net.ResolveUDPAddr("udp", info.Remote)
@@ -274,7 +497,6 @@ func (p *ICEPath) lookupSocket() (*iceSocket, *net.UDPAddr) {
 	}
 	return s, a
 }
-func fmtPort(port int) string { return strconv.Itoa(port) }
 func (p *ICEPath) directSource(s *iceSocket, a net.Addr) bool {
 	if !p.directActive.Load() {
 		return false

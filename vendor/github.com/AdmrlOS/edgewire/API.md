@@ -4,9 +4,18 @@
 
 `conn.Identity()` returns a copied `IdentityInfo` snapshot: `SID`, `IssuerKID`,
 `Verified`, and `Client`, `Device`, `Issuer` hybrid public identities. Each has
-`Ed25519` and `MLDSA65` (`Algorithm`, `Bytes`, `SHA256`) plus hybrid `SHA256`.
+`Ed25519`, `PQ` (the post-quantum key with its `Algorithm`, `ML-DSA-65` or
+`ML-DSA-87`) and `MLDSA65` (`Algorithm`, `Bytes`, `SHA256`; set only for an
+ML-DSA-65 identity) plus hybrid `SHA256`.
 Fingerprints are lowercase hexadecimal SHA-256; hybrid input is fixed-size
-Ed25519 bytes followed by ML-DSA-65 bytes. Returned byte slices are caller-owned.
+Ed25519 bytes followed by ML-DSA-65 bytes for an ML-DSA-65 identity, and the
+identity fingerprint of `spec/grant.md` section 1.3 for any other algorithm.
+Returned byte slices are caller-owned.
+
+A device with an ML-DSA-87 identity key is reached with grant version 5
+(`spec/grant.md` 1.3); the SDK advertises the grant versions it verifies in the
+session request (`versions`). A control plane that needs a newer SDK for a device
+answers `client_upgrade_required` (`ErrClientUpgradeRequired`, not retryable).
 
 Verification requires the actual trusted issuer's two grant signatures and the
 peer's successful channel-bound hybrid Auth, not unsigned backend metadata.
@@ -121,7 +130,11 @@ only, never grants; issuer keys are then learned from the `issuer_cert` that
 session open, renew and upgrade responses carry beside `signed_grant`, verified
 before the grant (a grant whose `exp` exceeds its certificate `exp` fails with
 `auth_failed`). Legacy issuer entries are trusted directly, as before, until
-their optional `not_after`. `trust_roots.json` embeds the two production standard roots (kids
+their optional `not_after`. A root entry may also carry `keys` (`[{alg, key}]`,
+`ML-DSA-87` or `SLH-DSA-SHA2-192s`): that root's certificates and revocation lists
+must then be version 2 objects signed under every key it holds (`spec/trust.md`
+section 2.1); SDKs released before this change reject a trust file with `keys`
+as a whole. `trust_roots.json` embeds the two production standard roots (kids
 `b93a33be883fc07c`, `f0e4a8dfc487ede5`) and the legacy standard issuer entry
 (kid `caf357dec4f8ad36`, `not_after` 2027-11-01T00:00:00Z). Until the issuer
 signs with root-certified keys, grants keep verifying through the legacy entry;

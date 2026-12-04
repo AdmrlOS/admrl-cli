@@ -9,7 +9,8 @@ on the device; these examples do not configure host access or mint grants.
 
 Each session binds three separate hybrid signing identities: the SDK-generated
 client, the authenticated peer device and the verified grant issuer. Each has
-an Ed25519 key and an ML-DSA-65 key; both signature halves must verify. The SDK
+an Ed25519 key and an ML-DSA-65 key (a device may hold ML-DSA-87 instead); both
+signature halves must verify. The SDK
 owns client identity and signalling keys. Applications supply credentials and
 resource identifiers, not issuer or device private keys.
 
@@ -92,6 +93,10 @@ quic-go, `github.com/AdmrlOS/quic-go` (MIT: upstream quic-go plus documented
 patches; its upstream licence is retained). Third-party dependencies are
 vendored; build with `-mod=vendor`. BBR attribution is in
 `internal/cc/LICENSE.hysteria`; see also `NOTICE` and `THIRD_PARTY_NOTICES.md`.
+With pion/ice v4.4.10, server-reflexive and relayed candidates are signalled
+with the related address 0.0.0.0 (or ::) port 9 (RFC 8839 section 5.1), so
+signalling no longer carries the local addresses behind them; peers built with
+earlier versions accept these candidates unchanged.
 
 ## API and verification
 

@@ -11,11 +11,13 @@ package trustchain
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/AdmrlOS/edgewire/internal/grant"
 	"github.com/AdmrlOS/edgewire/internal/identity"
+	"github.com/AdmrlOS/edgewire/internal/sigalg"
 	"github.com/AdmrlOS/edgewire/internal/wirecodec"
 	"github.com/fxamacker/cbor/v2"
 )
@@ -28,11 +30,13 @@ const (
 
 // Bounds (spec/trust.md sections 2 to 4 and 7).
 const (
-	Version         = 1
-	MaxObjectBytes  = 16 << 10 // CBOR size of a SignedObject
-	MaxListLifetime = 15552000 // 180 d
-	MaxRevoked      = 256
-	MaxBundleCerts  = 32
+	Version        = 1
+	MaxObjectBytes = 16 << 10 // CBOR size of a version 1 SignedObject
+	// MaxObjectBytesV2 is the CBOR size of a version 2 SignedObject.
+	MaxObjectBytesV2 = 64 << 10
+	MaxListLifetime  = 15552000 // 180 d
+	MaxRevoked       = 256
+	MaxBundleCerts   = 32
 	// Skew is the clock tolerance in seconds (spec/trust.md section 6).
 	Skew = 30
 )
@@ -75,44 +79,125 @@ func fail(sentinel error, format string, a ...any) error {
 
 // SignedObject is the envelope of spec/trust.md section 2. In JSON the byte
 // strings are standard base64 (encoding/json's []byte form).
+//
+// Version 1 is {kid, body, sig_ed25519, sig_mldsa65}. Version 2 (Sigs not
+// nil, section 2.1) is {kid, body, sigs}; only root-signed objects (issuer
+// certificates and revocation lists) may be version 2.
 type SignedObject struct {
+	KID        string       `cbor:"kid" json:"kid"`
+	Body       []byte       `cbor:"body" json:"body"`
+	SigEd25519 []byte       `cbor:"sig_ed25519" json:"sig_ed25519"`
+	SigMLDSA65 []byte       `cbor:"sig_mldsa65" json:"sig_mldsa65"`
+	Sigs       []sigalg.Sig `cbor:"sigs" json:"sigs"`
+}
+
+// The two wire shapes. envelopeV1 is the version 1 struct unchanged, so a
+// version 1 object encodes to the same bytes as before version 2 existed.
+type envelopeV1 struct {
 	KID        string `cbor:"kid" json:"kid"`
 	Body       []byte `cbor:"body" json:"body"`
 	SigEd25519 []byte `cbor:"sig_ed25519" json:"sig_ed25519"`
 	SigMLDSA65 []byte `cbor:"sig_mldsa65" json:"sig_mldsa65"`
 }
 
-// MarshalCBOR-free helpers: the envelope uses the shared deterministic codec.
+type envelopeV2 struct {
+	KID  string       `cbor:"kid" json:"kid"`
+	Body []byte       `cbor:"body" json:"body"`
+	Sigs []sigalg.Sig `cbor:"sigs" json:"sigs"`
+}
+
+// mixedObject has no marshal methods: an invalid object holding both
+// versions encodes whole, so no signature is silently dropped.
+type mixedObject SignedObject
+
+func (o SignedObject) shape() any {
+	switch {
+	case o.Sigs == nil:
+		return envelopeV1{KID: o.KID, Body: o.Body, SigEd25519: o.SigEd25519, SigMLDSA65: o.SigMLDSA65}
+	case len(o.SigEd25519) == 0 && len(o.SigMLDSA65) == 0:
+		return envelopeV2{KID: o.KID, Body: o.Body, Sigs: o.Sigs}
+	}
+	return mixedObject(o)
+}
+
+// MarshalCBOR encodes the version 1 or version 2 shape.
+func (o SignedObject) MarshalCBOR() ([]byte, error) { return wirecodec.Marshal(o.shape()) }
+
+// MarshalJSON encodes the version 1 or version 2 shape.
+func (o SignedObject) MarshalJSON() ([]byte, error) { return json.Marshal(o.shape()) }
 
 // Encode returns the deterministic CBOR form of the envelope.
 func (o SignedObject) Encode() ([]byte, error) { return wirecodec.Marshal(o) }
 
-// DecodeSignedObject strictly decodes the CBOR form of an envelope.
+// DecodeSignedObject strictly decodes the CBOR form of an envelope: the key
+// set tells the version (version 1 at most MaxObjectBytes, version 2 at most
+// MaxObjectBytesV2).
 func DecodeSignedObject(b []byte) (SignedObject, error) {
-	if len(b) > MaxObjectBytes {
+	if len(b) > MaxObjectBytesV2 {
 		return SignedObject{}, fail(ErrMalformed, "object of %d bytes", len(b))
 	}
+	keys := []string{"kid", "body", "sig_ed25519", "sig_mldsa65"}
+	var raw map[string]cbor.RawMessage
+	if wirecodec.Unmarshal(b, &raw) == nil && raw["sigs"] != nil {
+		keys = []string{"kid", "body", "sigs"}
+	}
 	var o SignedObject
-	if err := strictDecode(b, &o, "kid", "body", "sig_ed25519", "sig_mldsa65"); err != nil {
+	if err := strictDecode(b, &o, keys...); err != nil {
+		return SignedObject{}, err
+	}
+	if err := o.check(); err != nil {
 		return SignedObject{}, err
 	}
 	return o, nil
 }
 
-// check applies the envelope size cap to an object received in any form.
+// check applies the envelope rules to an object received in any form: one
+// version only, at most sigalg.MaxSigs signatures, the version's size cap.
 func (o SignedObject) check() error {
+	max := MaxObjectBytes
+	if o.Sigs != nil {
+		if len(o.SigEd25519) > 0 || len(o.SigMLDSA65) > 0 {
+			return fail(ErrMalformed, "version 1 and version 2 signatures in one object")
+		}
+		if len(o.Sigs) > sigalg.MaxSigs {
+			return fail(ErrMalformed, "%d signatures", len(o.Sigs))
+		}
+		max = MaxObjectBytesV2
+	}
 	b, err := o.Encode()
 	if err != nil {
 		return fail(ErrMalformed, "%v", err)
 	}
-	if len(b) > MaxObjectBytes {
+	if len(b) > max {
 		return fail(ErrMalformed, "object of %d bytes", len(b))
 	}
 	return nil
 }
 
-// verify checks both signatures over domain || body with pub.
+// verifyRoot checks o against a root entry (spec/trust.md section 2.1). A
+// version 2 object needs a valid signature by the root's kid for every key the
+// entry holds: ed25519, mldsa65 and each of keys. A root entry with keys
+// refuses a version 1 object.
+func (o SignedObject) verifyRoot(domain string, r Root) error {
+	if o.Sigs == nil {
+		if len(r.Keys) > 0 {
+			return fail(ErrSignature, "root %q holds further keys: version 1 object refused", o.KID)
+		}
+		return o.verify(domain, r.Pub)
+	}
+	keys := append([]sigalg.Key{{Alg: sigalg.Ed25519, Key: r.Pub.Ed25519}, {Alg: sigalg.MLDSA65, Key: r.Pub.MLDSA65}}, r.Keys...)
+	if err := sigalg.VerifyAll(keys, o.KID, append([]byte(domain), o.Body...), o.Sigs); err != nil {
+		return fail(ErrSignature, "%v", err)
+	}
+	return nil
+}
+
+// verify checks both signatures of a version 1 object over domain || body
+// with pub. Version 2 is refused: only roots sign it (verifyRoot).
 func (o SignedObject) verify(domain string, pub identity.PublicKey) error {
+	if o.Sigs != nil {
+		return fail(ErrSignature, "version 2 object under a non-root key")
+	}
 	msg := append([]byte(domain), o.Body...)
 	if err := identity.Verify(pub, msg, identity.Signature{Ed25519: o.SigEd25519, MLDSA65: o.SigMLDSA65}); err != nil {
 		return fail(ErrSignature, "%v", err)
@@ -274,6 +359,9 @@ func sign(k *identity.Keypair, domain string, body []byte) (SignedObject, error)
 	if err != nil {
 		return SignedObject{}, err
 	}
+	if sig.PQ != nil { // version 1 envelopes have an ML-DSA-65 field only
+		return SignedObject{}, fail(ErrBounds, "signing key is %s, want ML-DSA-65", k.Alg())
+	}
 	return SignedObject{KID: grant.KID(k.Public()), Body: body, SigEd25519: sig.Ed25519, SigMLDSA65: sig.MLDSA65}, nil
 }
 
@@ -320,7 +408,8 @@ func sortRevoked(r []Revoked) {
 // exactly keys, no duplicates, no unknown keys, deterministic encoding.
 func StrictDecode(b []byte, v any, keys ...string) error { return strictDecode(b, v, keys...) }
 
-// VerifyDomain checks both signatures of o over domain || body with pub.
+// VerifyDomain checks both signatures of o over domain || body with pub. A
+// version 2 object is refused (non-root signers stay on version 1).
 func (o SignedObject) VerifyDomain(domain string, pub identity.PublicKey) error {
 	return o.verify(domain, pub)
 }

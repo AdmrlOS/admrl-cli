@@ -62,9 +62,7 @@ func rlcRepair(src [][]byte, seed uint16) []byte {
 	out := make([]byte, n)
 	c := rlcCoefficients(len(src), seed)
 	for i, s := range src {
-		for j, b := range s {
-			out[j] ^= gfMul(c[i], b)
-		}
+		gfMulAdd(out, s, c[i])
 	}
 	return out
 }
@@ -187,9 +185,7 @@ func (d *rlcDecoder) insert(e rlcEquation) {
 			if len(s) > len(body) {
 				return
 			}
-			for k, b := range s {
-				body[k] ^= gfMul(c, b)
-			}
+			gfMulAdd(body, s, c)
 		} else {
 			offset := int32(id - base)
 			if offset < 0 || int(offset) >= len(coeff) {
@@ -217,9 +213,7 @@ func (d *rlcDecoder) insert(e rlcEquation) {
 			}
 		}
 		body = pad(body, max(len(body), len(p.body)))
-		for j, b := range p.body {
-			body[j] ^= gfMul(factor, b)
-		}
+		gfMulAdd(body, p.body, factor)
 	}
 	pivot := -1
 	for j, c := range coeff {
@@ -232,12 +226,8 @@ func (d *rlcDecoder) insert(e rlcEquation) {
 		return
 	}
 	inv := gfInv(coeff[pivot])
-	for j, c := range coeff {
-		coeff[j] = gfMul(c, inv)
-	}
-	for j, b := range body {
-		body[j] = gfMul(b, inv)
-	}
+	gfScale(coeff, inv)
+	gfScale(body, inv)
 	for i := range d.eqs {
 		p := &d.eqs[i]
 		offset := int32(base + uint32(pivot) - p.start)
@@ -252,15 +242,11 @@ func (d *rlcDecoder) insert(e rlcEquation) {
 				row[pos] = c
 			}
 		}
-		for j, c := range coeff {
-			row[j] ^= gfMul(factor, c)
-		}
+		gfMulAdd(row, coeff, factor)
 		p.start = base
 		p.coeff = row
 		p.body = pad(p.body, max(len(p.body), len(body)))
-		for j, b := range body {
-			p.body[j] ^= gfMul(factor, b)
-		}
+		gfMulAdd(p.body, body, factor)
 	}
 	d.eqs = append(d.eqs, rlcEquation{base, coeff, body})
 }

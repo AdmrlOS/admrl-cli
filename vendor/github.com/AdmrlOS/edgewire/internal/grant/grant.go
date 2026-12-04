@@ -1,17 +1,16 @@
-// Package grant defines the signed EdgeWire customer grant (grant version 3,
-// spec/grant.md): CBOR format, hybrid Ed25519 + ML-DSA-65 signing, the issuer
-// trust store, verification and the successor rules for renewal, upgrade and
-// shrink.
+// Package grant defines the signed EdgeWire customer grant (grant versions 3
+// and 5, spec/grant.md): CBOR format, hybrid Ed25519 + ML-DSA-65 signing, the
+// issuer trust store, verification and the successor rules for renewal,
+// upgrade and shrink.
 //
 // The package also exports the low-level pieces (Issuer.SignRaw,
 // TrustStore.VerifySignature, the field validators) that the internal rescue
 // application uses for its own grant version. Customer code paths use Verify
-// and Decode only, which accept version 3 and nothing else.
+// and Decode only, which accept versions 3 and 5 and nothing else.
 package grant
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/AdmrlOS/edgewire/internal/identity"
 	"github.com/AdmrlOS/edgewire/internal/sessionpolicy"
+	"github.com/AdmrlOS/edgewire/internal/sigalg"
 	"github.com/AdmrlOS/edgewire/internal/transportcfg"
 	"github.com/AdmrlOS/edgewire/internal/wirecodec"
 )
@@ -29,8 +29,49 @@ import (
 // (spec/grant.md section 1: the signed v field separates payload schemas).
 const Domain = "edgewire-grant"
 
-// Version is the only customer grant version (spec/grant.md section 1.1).
-const Version = 3
+// Customer grant versions (spec/grant.md section 1.1). Version 3 carries
+// both keys in the legacy form {ed25519, mldsa65}; VersionTagged carries both
+// in the tagged form {ed25519, pq: {alg, key}} and is used when either key is
+// not ML-DSA-65. 4 is never a customer grant version (the frozen vectors pin
+// it as unsupported).
+const (
+	Version       = 3
+	VersionTagged = 5
+)
+
+// SupportedVersions lists the grant versions this implementation verifies,
+// the value a client advertises in the session request `versions`.
+func SupportedVersions() []int { return []int{Version, VersionTagged} }
+
+// Supported reports whether v is a grant version this implementation verifies.
+func Supported(v int) bool { return v == Version || v == VersionTagged }
+
+// VersionFor is the grant version an issuer uses for these keys: VersionTagged
+// when any key is not ML-DSA-65, else Version.
+func VersionFor(keys ...identity.PublicKey) int {
+	for _, k := range keys {
+		if k.Alg() != sigalg.MLDSA65 {
+			return VersionTagged
+		}
+	}
+	return Version
+}
+
+// ErrUnsupportedVersion is wrapped by every refusal of an object version the
+// verifier does not implement (grant, device certificate, LAN credential).
+var ErrUnsupportedVersion = errors.New("unsupported object version")
+
+// VersionError names the object and the version a verifier does not know. It
+// unwraps to ErrUnsupportedVersion.
+type VersionError struct {
+	Object string
+	V      uint64
+}
+
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("%s version %d is not supported", e.Object, e.V)
+}
+func (e *VersionError) Unwrap() error { return ErrUnsupportedVersion }
 
 // ApplicationWorkloadForward is the only application a customer grant names.
 const ApplicationWorkloadForward = "workload-forward"
@@ -162,13 +203,9 @@ func Bad(format string, a ...any) error {
 func bad(format string, a ...any) error { return Bad(format, a...) }
 
 // KID derives the key id from the public key: first 8 bytes of
-// sha256(ed25519 || mldsa65), hex.
-func KID(pub identity.PublicKey) string {
-	h := sha256.New()
-	h.Write(pub.Ed25519)
-	h.Write(pub.MLDSA65)
-	return hex.EncodeToString(h.Sum(nil)[:8])
-}
+// sha256(ed25519 || mldsa65), hex, for an ML-DSA-65 key; first 8 bytes of
+// identity.Fingerprint for any other algorithm (identity.KeyID).
+func KID(pub identity.PublicKey) string { return identity.KeyID(pub) }
 
 // Issuer signs grants.
 type Issuer struct {
@@ -182,9 +219,15 @@ func NewIssuer(k *identity.Keypair) *Issuer { return &Issuer{KID: KID(k.Public()
 // Sign validates the grant (spec/grant.md section 3 rules 3, 4, 5, 7; not the
 // time window or the per-role checks) and signs it. Targets are not sorted
 // for the caller: unsorted targets are an error.
+//
+// A grant of version 3 or VersionTagged gets the version its keys call for
+// (VersionFor) and its keys in that version's form.
 func (i *Issuer) Sign(g *Grant) (SignedGrant, error) {
 	if g.ICEServers == nil {
 		g.ICEServers = []ICEServer{}
+	}
+	if Supported(g.V) {
+		g.formKeys()
 	}
 	if err := g.Validate(); err != nil {
 		return SignedGrant{}, err
@@ -204,7 +247,22 @@ func (i *Issuer) SignRaw(grantBytes []byte) (SignedGrant, error) {
 	if err != nil {
 		return SignedGrant{}, err
 	}
+	if sig.PQ != nil { // the envelope has an ML-DSA-65 field only
+		return SignedGrant{}, fmt.Errorf("grant: issuer key is %s, want ML-DSA-65", i.Key.Alg())
+	}
 	return SignedGrant{KID: i.KID, Grant: grantBytes, SigEd: sig.Ed25519, SigMLDSA: sig.MLDSA65}, nil
+}
+
+// formKeys sets V from the keys and writes both keys in that version's form.
+func (g *Grant) formKeys() {
+	g.V = VersionFor(g.ClientPub, g.DevicePub)
+	for _, k := range []*identity.PublicKey{&g.ClientPub, &g.DevicePub} {
+		if g.V == VersionTagged {
+			*k = k.TaggedForm()
+		} else if l, ok := k.LegacyForm(); ok {
+			*k = l
+		}
+	}
 }
 
 // SignedBytes is the message the issuer signs: Domain || grant.

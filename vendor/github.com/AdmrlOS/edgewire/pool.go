@@ -238,7 +238,7 @@ func (p *pooled) dial() error {
 		return ErrInternal
 	}
 	localICE := signal.ICEInfo{Ufrag: hex.EncodeToString(seed[:8]), Pwd: hex.EncodeToString(seed[8:]), Candidates: p.prepared.Candidates()}
-	body := map[string]any{"client_ice": localICE, "device_id": p.o.DeviceID, "targets": []string{p.o.Service}, "client_pub": map[string]string{"ed25519": ed, "mldsa65": ml}, "nats_pub": p.pub, "liveness": live}
+	body := map[string]any{"client_ice": localICE, "device_id": p.o.DeviceID, "targets": []string{p.o.Service}, "client_pub": map[string]string{"ed25519": ed, "mldsa65": ml}, "nats_pub": p.pub, "liveness": live, "versions": grant.SupportedVersions()}
 	if p.o.CustomLiveness != (grant.Liveness{}) {
 		body["liveness"] = p.o.CustomLiveness
 	}

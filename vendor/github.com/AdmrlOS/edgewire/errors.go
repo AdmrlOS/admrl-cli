@@ -63,6 +63,9 @@ var (
 	ErrInternal               = &Error{Kind: "internal"}
 )
 
+// ErrClientUpgradeRequired: the device's keys need a grant version this SDK does not verify.
+var ErrClientUpgradeRequired = &Error{Kind: "client_upgrade_required"}
+
 func IsRetryable(err error) bool {
 	var e *Error
 	if !errors.As(err, &e) {

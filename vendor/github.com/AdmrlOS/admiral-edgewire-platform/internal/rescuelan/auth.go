@@ -12,15 +12,19 @@ import (
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/session"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sessionpolicy"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/wirecodec"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue"
 	grant "github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuegrant"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/sigform"
 	"github.com/fxamacker/cbor/v2"
 )
 
 // Auth is the first control message of each side (section 6): the client
 // sends cred, the device cert; both carry the issuer certificate of that
-// object, the application and the service, and sign the transcript.
+// object, the application and the service, and sign the transcript. An
+// ML-DSA-65 signer fills sig_mldsa65 (the bytes of before sig_pq), any other
+// signer sig_pq and no sig_mldsa65.
 type Auth struct {
 	Role       identity.Role `cbor:"role"`
 	Cred       *Signed       `cbor:"cred,omitempty"`
@@ -29,7 +33,8 @@ type Auth struct {
 	App        string        `cbor:"app"`
 	Service    string        `cbor:"service,omitempty"`
 	SigEd25519 []byte        `cbor:"sig_ed25519"`
-	SigMLDSA65 []byte        `cbor:"sig_mldsa65"`
+	SigMLDSA65 []byte        `cbor:"sig_mldsa65,omitempty"`
+	SigPQ      *sigalg.Sig   `cbor:"sig_pq,omitempty"`
 }
 
 // Input is the signer's view of the connection. CredBody is the rescue LAN
@@ -100,7 +105,7 @@ func BuildAuth(k *identity.Keypair, in Input, cred, cert *Signed, ic Signed) (Au
 	if err != nil {
 		return Auth{}, err
 	}
-	a := Auth{Role: in.Role, IC: ic, App: in.App, Service: in.Service, SigEd25519: sig.Ed25519, SigMLDSA65: sig.MLDSA65}
+	a := Auth{Role: in.Role, IC: ic, App: in.App, Service: in.Service, SigEd25519: sig.Ed25519, SigMLDSA65: sig.MLDSA65, SigPQ: sig.PQ}
 	if in.Role == identity.RoleClient {
 		a.Cred = cred
 	} else {
@@ -131,7 +136,7 @@ func VerifyAuth(a Auth, want identity.Role, pub identity.PublicKey, in Input) er
 	if err != nil {
 		return err
 	}
-	if err := identity.Verify(pub, msg, identity.Signature{Ed25519: a.SigEd25519, MLDSA65: a.SigMLDSA65}); err != nil {
+	if err := sigform.Verify(pub, msg, identity.Signature{Ed25519: a.SigEd25519, MLDSA65: a.SigMLDSA65, PQ: a.SigPQ}); err != nil {
 		return fail(ErrSignature, "%v", err)
 	}
 	return nil
@@ -170,7 +175,9 @@ type SessionRecord struct {
 	EndedAt    int64  `json:"ended_at"`
 	Cert       Signed `json:"cert"`
 	SigEd25519 []byte `json:"sig_ed25519"`
-	SigMLDSA65 []byte `json:"sig_mldsa65"`
+	// SigMLDSA65 is set for an ML-DSA-65 device, SigPQ for any other.
+	SigMLDSA65 []byte      `json:"sig_mldsa65,omitempty"`
+	SigPQ      *sigalg.Sig `json:"sig_pq,omitempty"`
 }
 
 type recordBody struct {
@@ -219,7 +226,7 @@ func SignRecord(k *identity.Keypair, r *SessionRecord) error {
 	if err != nil {
 		return err
 	}
-	r.SigEd25519, r.SigMLDSA65 = sig.Ed25519, sig.MLDSA65
+	r.SigEd25519, r.SigMLDSA65, r.SigPQ = sig.Ed25519, sig.MLDSA65, sig.PQ
 	return nil
 }
 
@@ -234,7 +241,7 @@ func VerifyRecord(r SessionRecord, devicePub identity.PublicKey) error {
 	if err != nil {
 		return err
 	}
-	if err := identity.Verify(devicePub, msg, identity.Signature{Ed25519: r.SigEd25519, MLDSA65: r.SigMLDSA65}); err != nil {
+	if err := sigform.Verify(devicePub, msg, identity.Signature{Ed25519: r.SigEd25519, MLDSA65: r.SigMLDSA65, PQ: r.SigPQ}); err != nil {
 		return fail(ErrSignature, "%v", err)
 	}
 	return nil

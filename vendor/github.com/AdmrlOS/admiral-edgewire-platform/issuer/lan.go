@@ -110,6 +110,16 @@ func lanTTL(ttl, def time.Duration, max int64) int64 {
 	return n
 }
 
+// lanForm is the body version for pub (v2 unless ML-DSA-65) with pub in that
+// version's form, as lancred.Issuer signs it; the returned body matches the
+// signed one.
+func lanForm(pub identity.PublicKey) (uint64, identity.PublicKey) {
+	if l, ok := pub.LegacyForm(); ok {
+		return lancred.Version, l
+	}
+	return lancred.VersionTagged, pub.TaggedForm()
+}
+
 // MintDeviceCert signs a device certificate with the certified standard
 // key SignerFor would pick, exp clamped to its issuer certificate.
 func (i *Issuer) MintDeviceCert(p DeviceCertParams) (*LANObject, *lancred.DeviceCert, error) {
@@ -123,7 +133,8 @@ func (i *Issuer) MintDeviceCert(p DeviceCertParams) (*LANObject, *lancred.Device
 	if err != nil {
 		return nil, nil, err
 	}
-	c := lancred.DeviceCert{V: lancred.Version, Dev: p.Dev, Org: p.Org, Fleet: p.Fleet, DevicePub: p.DevicePub, Disc: append([]byte(nil), p.Disc...),
+	v, pub := lanForm(p.DevicePub)
+	c := lancred.DeviceCert{V: v, Dev: p.Dev, Org: p.Org, Fleet: p.Fleet, DevicePub: pub, Disc: append([]byte(nil), p.Disc...),
 		LANPort: port, Scope: grant.ScopeStandard, NBF: t - lanBackdate, EXP: exp}
 	o, err := li.SignCert(c)
 	if err != nil {
@@ -162,8 +173,9 @@ func (i *Issuer) MintLANCredential(p LANCredentialParams) (*LANObject, *lancred.
 	if err != nil {
 		return nil, nil, err
 	}
-	c := lancred.Credential{V: lancred.Version, ID: p.ID, Application: grant.ApplicationWorkloadForward, Org: p.Org, Principal: p.Principal, Scope: grant.ScopeStandard,
-		HolderPub: p.HolderPub, Devs: grant.SortTargets(p.Devs), Fleets: grant.SortTargets(p.Fleets), Targets: grant.SortTargets(p.Targets), Preset: p.Preset,
+	v, pub := lanForm(p.HolderPub)
+	c := lancred.Credential{V: v, ID: p.ID, Application: grant.ApplicationWorkloadForward, Org: p.Org, Principal: p.Principal, Scope: grant.ScopeStandard,
+		HolderPub: pub, Devs: grant.SortTargets(p.Devs), Fleets: grant.SortTargets(p.Fleets), Targets: grant.SortTargets(p.Targets), Preset: p.Preset,
 		Limits: p.Limits, NBF: t - lanBackdate, EXP: exp}
 	o, err := li.SignCred(c)
 	if err != nil {

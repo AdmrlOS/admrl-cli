@@ -118,7 +118,7 @@ func Accept(ctx context.Context, sg grant.SignedGrant, sig signal.Signaler, targ
 	if opt.Trust == nil || opt.Key == nil || opt.Answer == nil || opt.DeviceID == "" {
 		return fail(errors.New("edgewire: server needs Trust, Key, DeviceID and Answer"))
 	}
-	if v, ok := grant.PeekVersion(sg.Grant); ok && v != grant.Version {
+	if v, ok := grant.PeekVersion(sg.Grant); ok && !grant.Supported(v) {
 		return fail(&session.Error{Code: session.Unsupported, Reason: fmt.Sprintf("grant version %d", v)})
 	}
 	g, err := opt.Trust.Verify(sg)

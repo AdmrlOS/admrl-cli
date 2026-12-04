@@ -2,6 +2,7 @@ package grant
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
 )
 
 // TrustedKey is an issuer public key and the scope it may sign for.
@@ -49,7 +51,7 @@ func (t *TrustStore) Add(kid, scope string, pub identity.PublicKey) error {
 		return fmt.Errorf("grant: kid does not match public key")
 	}
 	t.mu.Lock()
-	t.keys[kid] = TrustedKey{Scope: scope, Pub: identity.PublicKey{Ed25519: append([]byte(nil), pub.Ed25519...), MLDSA65: append([]byte(nil), pub.MLDSA65...)}}
+	t.keys[kid] = TrustedKey{Scope: scope, Pub: pub.Clone()}
 	t.mu.Unlock()
 	return nil
 }
@@ -88,7 +90,7 @@ func (t *TrustStore) AddBounded(kid, scope string, pub identity.PublicKey, nbf, 
 		}
 		certified = certified || old.Certified
 	}
-	t.keys[kid] = TrustedKey{Scope: scope, Pub: identity.PublicKey{Ed25519: append([]byte(nil), pub.Ed25519...), MLDSA65: append([]byte(nil), pub.MLDSA65...)},
+	t.keys[kid] = TrustedKey{Scope: scope, Pub: pub.Clone(),
 		NotBefore: nbf, NotAfter: naf, Certified: certified}
 	return nil
 }
@@ -99,7 +101,7 @@ func (t *TrustStore) Entries() map[string]TrustedKey {
 	defer t.mu.RUnlock()
 	out := make(map[string]TrustedKey, len(t.keys))
 	for kid, k := range t.keys {
-		k.Pub = identity.PublicKey{Ed25519: append([]byte(nil), k.Pub.Ed25519...), MLDSA65: append([]byte(nil), k.Pub.MLDSA65...)}
+		k.Pub = k.Pub.Clone()
 		out[kid] = k
 	}
 	return out
@@ -137,7 +139,7 @@ func (t *TrustStore) VerifySignature(s SignedGrant) (TrustedKey, error) {
 	if err := identity.Verify(k.Pub, SignedBytes(s.Grant), sig); err != nil {
 		return TrustedKey{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	k.Pub = identity.PublicKey{Ed25519: append([]byte(nil), k.Pub.Ed25519...), MLDSA65: append([]byte(nil), k.Pub.MLDSA65...)}
+	k.Pub = k.Pub.Clone()
 	return k, nil
 }
 
@@ -194,15 +196,49 @@ const (
 )
 
 // TrustEntry is one key in the trust-file format (spec/trust.md section 5.3):
-// {kid, scope, role?, ed25519, mldsa65, not_after?} with the key halves in
-// padded URL-safe base64 (identity.ParseB64). Role absent means issuer.
+// {kid, scope, role?, ed25519, mldsa65, not_after?, keys?} with the key halves in
+// padded URL-safe base64 (identity.ParseB64). Role absent means issuer. Keys
+// (root entries only) are the root's further public keys, which version 2
+// objects must also be signed with (spec/trust.md section 2.1).
 type TrustEntry struct {
-	KID      string `json:"kid"`
-	Scope    string `json:"scope"`
-	Role     string `json:"role,omitempty"`
-	Ed25519  string `json:"ed25519"`
-	MLDSA65  string `json:"mldsa65"`
-	NotAfter int64  `json:"not_after,omitempty"`
+	KID      string     `json:"kid"`
+	Scope    string     `json:"scope"`
+	Role     string     `json:"role,omitempty"`
+	Ed25519  string     `json:"ed25519"`
+	MLDSA65  string     `json:"mldsa65"`
+	NotAfter int64      `json:"not_after,omitempty"`
+	Keys     []TrustKey `json:"keys,omitempty"`
+}
+
+// TrustKey is one further public key of a root entry: a registered
+// algorithm (internal/sigalg) that is not Ed25519 or ML-DSA-65 (those are the
+// entry's halves), the key in padded URL-safe base64 like the halves.
+type TrustKey struct {
+	Alg string `json:"alg"`
+	Key string `json:"key"`
+}
+
+// ExtraKeys decodes and validates Keys: a known algorithm that is not
+// Ed25519 or verify only, the exact key size, each algorithm at most once.
+func (e TrustEntry) ExtraKeys() ([]sigalg.Key, error) {
+	var out []sigalg.Key
+	for _, k := range e.Keys {
+		a, ok := sigalg.Lookup(k.Alg)
+		if !ok || a.VerifyOnly || a.Name == sigalg.Ed25519 {
+			return nil, fmt.Errorf("grant: key alg %q not allowed in keys", k.Alg)
+		}
+		b, err := base64.URLEncoding.DecodeString(k.Key)
+		if err != nil || len(b) != a.PubSize {
+			return nil, fmt.Errorf("grant: bad %s key", k.Alg)
+		}
+		for _, o := range out {
+			if o.Alg == k.Alg {
+				return nil, fmt.Errorf("grant: %s key listed twice", k.Alg)
+			}
+		}
+		out = append(out, sigalg.Key{Alg: k.Alg, Key: b})
+	}
+	return out, nil
 }
 
 // NewTrustEntry encodes an issuer key for a trust file (legacy form: no role,
@@ -229,16 +265,18 @@ const MaxRootsPerScope = 2
 // ParseTrustConfig strictly parses a trust file (spec/trust.md section 5.3):
 // unknown members, an empty array, an unknown role, more than two roots in a
 // scope, a kid listed twice, a key (or either half) listed twice, a bad scope,
-// a non-positive not_after or kid != KID(pub) reject the file as a whole.
+// a non-positive not_after, kid != KID(pub), or keys on a non-root entry or
+// failing ExtraKeys reject the file as a whole.
 // Returned entries have Role set to RoleRoot or RoleIssuer.
 func ParseTrustConfig(b []byte) (TrustConfig, error) {
 	type raw struct {
-		KID      string  `json:"kid"`
-		Scope    string  `json:"scope"`
-		Role     *string `json:"role"`
-		Ed25519  string  `json:"ed25519"`
-		MLDSA65  string  `json:"mldsa65"`
-		NotAfter *int64  `json:"not_after"`
+		KID      string     `json:"kid"`
+		Scope    string     `json:"scope"`
+		Role     *string    `json:"role"`
+		Ed25519  string     `json:"ed25519"`
+		MLDSA65  string     `json:"mldsa65"`
+		NotAfter *int64     `json:"not_after"`
+		Keys     []TrustKey `json:"keys"`
 	}
 	var entries []raw
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -255,7 +293,7 @@ func ParseTrustConfig(b []byte) (TrustConfig, error) {
 	var cfg TrustConfig
 	kids, halves, roots := map[string]bool{}, map[string]bool{}, map[string]int{}
 	for i, r := range entries {
-		e := TrustEntry{KID: r.KID, Scope: r.Scope, Role: RoleIssuer, Ed25519: r.Ed25519, MLDSA65: r.MLDSA65}
+		e := TrustEntry{KID: r.KID, Scope: r.Scope, Role: RoleIssuer, Ed25519: r.Ed25519, MLDSA65: r.MLDSA65, Keys: r.Keys}
 		if r.Role != nil {
 			if *r.Role != RoleRoot && *r.Role != RoleIssuer {
 				return TrustConfig{}, fmt.Errorf("grant: trust file entry %d: unknown role %q", i, *r.Role)
@@ -282,6 +320,18 @@ func ParseTrustConfig(b []byte) (TrustConfig, error) {
 			return TrustConfig{}, fmt.Errorf("grant: trust file entry %d: key listed twice", i)
 		}
 		kids[e.KID], halves["e"+string(pub.Ed25519)], halves["m"+string(pub.MLDSA65)] = true, true, true
+		if r.Keys != nil {
+			extra, err := e.ExtraKeys()
+			if err != nil || e.Role != RoleRoot || len(extra) == 0 {
+				return TrustConfig{}, fmt.Errorf("grant: trust file entry %d: keys must be a non-empty list of valid keys on a root entry", i)
+			}
+			for _, k := range extra {
+				if halves[k.Alg+string(k.Key)] {
+					return TrustConfig{}, fmt.Errorf("grant: trust file entry %d: key listed twice", i)
+				}
+				halves[k.Alg+string(k.Key)] = true
+			}
+		}
 		if e.Role == RoleRoot {
 			if roots[e.Scope]++; roots[e.Scope] > MaxRootsPerScope {
 				return TrustConfig{}, fmt.Errorf("grant: trust file has more than %d roots for scope %q", MaxRootsPerScope, e.Scope)
@@ -351,7 +401,7 @@ func (t *TrustStore) Lookup(kid string) (TrustedKey, bool) {
 	k, ok := t.keys[kid]
 	t.mu.RUnlock()
 	if ok {
-		k.Pub = identity.PublicKey{Ed25519: append([]byte(nil), k.Pub.Ed25519...), MLDSA65: append([]byte(nil), k.Pub.MLDSA65...)}
+		k.Pub = k.Pub.Clone()
 	}
 	return k, ok
 }

@@ -4,9 +4,18 @@
 // device.NewTrust, rescue verifiers rescue.NewChain.
 package trust
 
-import impl "github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/trustchain"
+import (
+	impl "github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/trustchain"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
+)
 
+// SignedObject is version 1 ({kid, body, sig_ed25519, sig_mldsa65}) or, for
+// root-signed certificates and revocation lists, version 2 ({kid, body,
+// sigs}, SDK spec/trust.md section 2.1).
 type SignedObject = impl.SignedObject
+
+// Sig is one tagged signature {alg, kid, sig} of a version 2 object.
+type Sig = sigalg.Sig
 type IssuerCert = impl.IssuerCert
 type RevocationList = impl.RevocationList
 type Revoked = impl.Revoked
@@ -32,6 +41,7 @@ const (
 	DomainRevocation    = impl.DomainRevocation
 	MaxBundleCerts      = impl.MaxBundleCerts
 	MaxObjectBytes      = impl.MaxObjectBytes
+	MaxObjectBytesV2    = impl.MaxObjectBytesV2
 	MaxListLifetime     = impl.MaxListLifetime
 	MaxRevoked          = impl.MaxRevoked
 	Skew                = impl.Skew

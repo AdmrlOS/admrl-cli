@@ -3,7 +3,6 @@
 package rescuepolicy
 
 import (
-	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sessionpolicy"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/rescue"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuegrant"
@@ -39,7 +38,7 @@ func credential(s sessionpolicy.Credential) grant.SignedGrant {
 }
 func snapshot(g *grant.Grant, raw []byte) sessionpolicy.Snapshot {
 	p, _ := grant.ResolveWith(preset, grant.TransportParams{}, g.Limits)
-	return sessionpolicy.Snapshot{SID: g.SID, Rev: g.Rev, ClientPub: identity.PublicKey{Ed25519: g.ClientPub.Ed25519, MLDSA65: g.ClientPub.MLDSA65}, DevicePub: identity.PublicKey{Ed25519: g.DevicePub.Ed25519, MLDSA65: g.DevicePub.MLDSA65}, Transcript: raw, Targets: g.Targets, NBF: g.NBF, EXP: g.EXP, Params: sessionpolicy.Params{MaxIdleTimeout: p.MaxIdleTimeout, KeepAlive: p.KeepAlive, StreamWindowInit: p.StreamWindowInit, StreamWindowMax: p.StreamWindowMax, ConnWindowMax: p.ConnWindowMax, MaxIncomingStreams: p.MaxIncomingStreams, Mbps: p.Mbps}}
+	return sessionpolicy.Snapshot{SID: g.SID, Rev: g.Rev, ClientPub: g.ClientPub, DevicePub: g.DevicePub, Transcript: raw, Targets: g.Targets, NBF: g.NBF, EXP: g.EXP, Params: sessionpolicy.Params{MaxIdleTimeout: p.MaxIdleTimeout, KeepAlive: p.KeepAlive, StreamWindowInit: p.StreamWindowInit, StreamWindowMax: p.StreamWindowMax, ConnWindowMax: p.ConnWindowMax, MaxIncomingStreams: p.MaxIncomingStreams, Mbps: p.Mbps}}
 }
 func (p *Policy) Initial() (sessionpolicy.Snapshot, error) {
 	if p == nil {

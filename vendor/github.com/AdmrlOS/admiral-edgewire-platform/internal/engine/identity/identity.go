@@ -1,5 +1,6 @@
-// Package identity holds the hybrid Ed25519 + ML-DSA-65 keypair used by
-// devices, clients and grant issuers, and the channel-bound Auth message.
+// Package identity holds the hybrid keypair used by devices, clients and
+// grant issuers (Ed25519 with ML-DSA-65, or with ML-DSA-87 in the tagged
+// form of spec/grant.md section 1.3), and the channel-bound Auth message.
 package identity
 
 import (
@@ -14,13 +15,17 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
 	"github.com/fxamacker/cbor/v2"
 )
 
-// PublicKey is the hybrid public key as it appears in a grant.
+// PublicKey is the hybrid public key as it appears in a grant. The legacy
+// form sets MLDSA65 and encodes {ed25519, mldsa65}; the tagged form sets PQ
+// and encodes {ed25519, pq: {alg, key}} (pq.go). A key holds one form.
 type PublicKey struct {
 	Ed25519 []byte `cbor:"ed25519" json:"ed25519"`
 	MLDSA65 []byte `cbor:"mldsa65" json:"mldsa65"`
+	PQ      *PQKey `cbor:"pq,omitempty" json:"pq,omitempty"`
 }
 
 // ParseB64 decodes a public key from padded URL-safe base64 (base64.URLEncoding,
@@ -46,21 +51,29 @@ func (p PublicKey) B64() (ed25519, mldsa65 string) {
 	return base64.URLEncoding.EncodeToString(p.Ed25519), base64.URLEncoding.EncodeToString(p.MLDSA65)
 }
 
-// Signature carries both signatures; a verifier requires both.
+// Signature carries both signatures; a verifier requires both. An ML-DSA-65
+// key signs into MLDSA65; any other algorithm signs into PQ, the tagged
+// signature {alg, kid, sig} of internal/sigalg with kid = KeyID(signer).
 type Signature struct {
-	Ed25519 []byte `cbor:"sig_ed25519" json:"sig_ed25519"`
-	MLDSA65 []byte `cbor:"sig_mldsa65" json:"sig_mldsa65"`
+	Ed25519 []byte      `cbor:"sig_ed25519" json:"sig_ed25519"`
+	MLDSA65 []byte      `cbor:"sig_mldsa65" json:"sig_mldsa65"`
+	PQ      *sigalg.Sig `cbor:"sig_pq,omitempty" json:"sig_pq,omitempty"`
 }
 
-// Equal reports whether two public keys are byte-identical.
+// Equal reports whether two public keys are the same key: equal Ed25519
+// halves and the same algorithm and bytes in the post-quantum half, in
+// whichever form each is held.
 func (p PublicKey) Equal(o PublicKey) bool {
-	return string(p.Ed25519) == string(o.Ed25519) && string(p.MLDSA65) == string(o.MLDSA65)
+	return p.Alg() != "" && p.Alg() == o.Alg() && string(p.Ed25519) == string(o.Ed25519) && string(p.PQBytes()) == string(o.PQBytes())
 }
 
 // Validate checks key lengths and that the ML-DSA key parses.
 func (p PublicKey) Validate() error {
 	if len(p.Ed25519) != ed25519.PublicKeySize {
 		return errors.New("identity: bad ed25519 public key length")
+	}
+	if p.PQ != nil {
+		return p.validateTagged()
 	}
 	if _, err := mldsa.NewPublicKey(mldsa.MLDSA65(), p.MLDSA65); err != nil {
 		return fmt.Errorf("identity: bad mldsa65 public key: %w", err)
@@ -73,22 +86,32 @@ type Keypair struct {
 	edSeed []byte
 	ed     ed25519.PrivateKey
 	ml     *mldsa.PrivateKey
+	alg    string // sigalg name of ml
 }
 
-// Generate creates a fresh keypair.
-func Generate() (*Keypair, error) {
+// Generate creates a fresh Ed25519 + ML-DSA-65 keypair.
+func Generate() (*Keypair, error) { return GenerateAlg(sigalg.MLDSA65) }
+
+// GenerateAlg creates a fresh keypair whose post-quantum half is alg
+// (ML-DSA-65 or ML-DSA-87).
+func GenerateAlg(alg string) (*Keypair, error) {
+	params, ok := pqParams[alg]
+	if !ok {
+		return nil, fmt.Errorf("identity: unsupported pq algorithm %q", alg)
+	}
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
 		return nil, err
 	}
-	ml, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	ml, err := mldsa.GenerateKey(params())
 	if err != nil {
 		return nil, err
 	}
-	return &Keypair{edSeed: seed, ed: ed25519.NewKeyFromSeed(seed), ml: ml}, nil
+	return &Keypair{edSeed: seed, ed: ed25519.NewKeyFromSeed(seed), ml: ml, alg: alg}, nil
 }
 
-// FromSeeds rebuilds a keypair deterministically (test vectors, storage).
+// FromSeeds rebuilds an Ed25519 + ML-DSA-65 keypair deterministically (test
+// vectors, storage).
 func FromSeeds(edSeed, mlSeed []byte) (*Keypair, error) {
 	if len(edSeed) != ed25519.SeedSize {
 		return nil, errors.New("identity: bad ed25519 seed length")
@@ -98,15 +121,41 @@ func FromSeeds(edSeed, mlSeed []byte) (*Keypair, error) {
 		return nil, fmt.Errorf("identity: bad mldsa65 seed: %w", err)
 	}
 	s := append([]byte(nil), edSeed...)
-	return &Keypair{edSeed: s, ed: ed25519.NewKeyFromSeed(s), ml: ml}, nil
+	return &Keypair{edSeed: s, ed: ed25519.NewKeyFromSeed(s), ml: ml, alg: sigalg.MLDSA65}, nil
 }
 
-// Public returns the public half.
-func (k *Keypair) Public() PublicKey {
-	return PublicKey{
-		Ed25519: append([]byte(nil), k.ed.Public().(ed25519.PublicKey)...),
-		MLDSA65: k.ml.PublicKey().Bytes(),
+// FromSeedsAlg is FromSeeds for a post-quantum half of algorithm alg
+// (ML-DSA-65 or ML-DSA-87; pqSeed is the 32-byte FIPS 204 seed).
+func FromSeedsAlg(alg string, edSeed, pqSeed []byte) (*Keypair, error) {
+	if alg == sigalg.MLDSA65 {
+		return FromSeeds(edSeed, pqSeed)
 	}
+	params, ok := pqParams[alg]
+	if !ok {
+		return nil, fmt.Errorf("identity: unsupported pq algorithm %q", alg)
+	}
+	if len(edSeed) != ed25519.SeedSize {
+		return nil, errors.New("identity: bad ed25519 seed length")
+	}
+	ml, err := mldsa.NewPrivateKey(params(), pqSeed)
+	if err != nil {
+		return nil, fmt.Errorf("identity: bad %s seed: %w", alg, err)
+	}
+	s := append([]byte(nil), edSeed...)
+	return &Keypair{edSeed: s, ed: ed25519.NewKeyFromSeed(s), ml: ml, alg: alg}, nil
+}
+
+// Alg is the algorithm of the post-quantum half.
+func (k *Keypair) Alg() string { return k.alg }
+
+// Public returns the public half: the legacy form for ML-DSA-65, the tagged
+// form otherwise.
+func (k *Keypair) Public() PublicKey {
+	ed := append([]byte(nil), k.ed.Public().(ed25519.PublicKey)...)
+	if k.alg != sigalg.MLDSA65 {
+		return PublicKey{Ed25519: ed, PQ: &PQKey{Alg: k.alg, Key: k.ml.PublicKey().Bytes()}}
+	}
+	return PublicKey{Ed25519: ed, MLDSA65: k.ml.PublicKey().Bytes()}
 }
 
 // Sign signs msg with both keys. ML-DSA is the deterministic variant so that
@@ -116,13 +165,21 @@ func (k *Keypair) Sign(msg []byte) (Signature, error) {
 	if err != nil {
 		return Signature{}, err
 	}
+	if k.alg != sigalg.MLDSA65 {
+		return Signature{Ed25519: ed25519.Sign(k.ed, msg), PQ: &sigalg.Sig{Alg: k.alg, KID: KeyID(k.Public()), Sig: ml}}, nil
+	}
 	return Signature{Ed25519: ed25519.Sign(k.ed, msg), MLDSA65: ml}, nil
 }
 
-// Verify requires both signatures to be valid for msg.
+// Verify requires both signatures to be valid for msg. An ML-DSA-65 key (in
+// either form) needs MLDSA65; any other key needs PQ with its algorithm and
+// key id, verified through internal/sigalg, and no MLDSA65.
 func Verify(pub PublicKey, msg []byte, sig Signature) error {
 	if len(pub.Ed25519) != ed25519.PublicKeySize {
 		return errors.New("identity: bad ed25519 public key length")
+	}
+	if pub.PQ != nil {
+		return verifyTagged(pub, msg, sig)
 	}
 	mpk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pub.MLDSA65)
 	if err != nil {
@@ -137,22 +194,63 @@ func Verify(pub PublicKey, msg []byte, sig Signature) error {
 	return nil
 }
 
+func verifyTagged(pub PublicKey, msg []byte, sig Signature) error {
+	if err := pub.Validate(); err != nil {
+		return err
+	}
+	if pub.PQ.Alg == sigalg.MLDSA65 { // an ML-DSA-65 signer always signs the legacy field
+		return Verify(PublicKey{Ed25519: pub.Ed25519, MLDSA65: pub.PQ.Key}, msg, sig)
+	}
+	if !ed25519.Verify(pub.Ed25519, msg, sig.Ed25519) {
+		return errors.New("identity: ed25519 signature invalid")
+	}
+	if sig.PQ == nil || sig.MLDSA65 != nil || sig.PQ.Alg != pub.PQ.Alg || sig.PQ.KID != KeyID(pub) {
+		return fmt.Errorf("identity: want one %s signature by kid %s", pub.PQ.Alg, KeyID(pub))
+	}
+	if a, ok := sigalg.Lookup(pub.PQ.Alg); !ok || !a.Verify(pub.PQ.Key, msg, sig.PQ.Sig) {
+		return fmt.Errorf("identity: %s signature invalid", pub.PQ.Alg)
+	}
+	return nil
+}
+
 type stored struct {
 	Ed25519 []byte `cbor:"ed25519_seed" json:"ed25519_seed"`
 	MLDSA65 []byte `cbor:"mldsa65_seed" json:"mldsa65_seed"`
 }
 
+// storedPQ is the key file of a keypair whose post-quantum half is not
+// ML-DSA-65; an SDK that predates it refuses the file (no mldsa65_seed).
+type storedPQ struct {
+	Ed25519 []byte `cbor:"ed25519_seed"`
+	Alg     string `cbor:"pq_alg"`
+	Seed    []byte `cbor:"pq_seed"`
+}
+
 // Marshal encodes the private seeds as CBOR (used for files and for the
-// issuer secrets in the backend environment).
+// issuer secrets in the backend environment): {ed25519_seed, mldsa65_seed}
+// for ML-DSA-65, {ed25519_seed, pq_alg, pq_seed} otherwise.
 func (k *Keypair) Marshal() ([]byte, error) {
+	if k.alg != sigalg.MLDSA65 {
+		return cbor.Marshal(storedPQ{Ed25519: k.edSeed, Alg: k.alg, Seed: k.ml.Bytes()})
+	}
 	return cbor.Marshal(stored{Ed25519: k.edSeed, MLDSA65: k.ml.Bytes()})
 }
 
 // Unmarshal is the inverse of Marshal.
 func Unmarshal(b []byte) (*Keypair, error) {
-	var s stored
+	var s struct {
+		stored
+		Alg  string `cbor:"pq_alg"`
+		Seed []byte `cbor:"pq_seed"`
+	}
 	if err := cbor.Unmarshal(b, &s); err != nil {
 		return nil, fmt.Errorf("identity: decode key: %w", err)
+	}
+	if s.Alg != "" || s.Seed != nil {
+		if s.MLDSA65 != nil || s.Alg == sigalg.MLDSA65 {
+			return nil, errors.New("identity: key file holds both seed forms")
+		}
+		return FromSeedsAlg(s.Alg, s.Ed25519, s.Seed)
 	}
 	return FromSeeds(s.Ed25519, s.MLDSA65)
 }

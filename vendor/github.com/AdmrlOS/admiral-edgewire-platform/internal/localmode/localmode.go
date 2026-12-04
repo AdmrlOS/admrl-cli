@@ -14,7 +14,6 @@ package localmode
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,6 +24,7 @@ import (
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/trustchain"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/session"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/wirecodec"
 	"github.com/fxamacker/cbor/v2"
 )
@@ -47,6 +47,11 @@ const (
 	AuthLabel = "admrl local auth"
 
 	Version = 1
+	// VersionTagged is the device certificate body of a device whose key is
+	// not ML-DSA-65: device_pub in the tagged form {ed25519, pq: {alg, key}},
+	// self-signed in a version 2 envelope {kid, body, sigs}. Every other
+	// object, and the certificate of an ML-DSA-65 device, is Version.
+	VersionTagged = 2
 )
 
 // Bounds.
@@ -107,21 +112,14 @@ func ValidID(s string) bool { return idRe.MatchString(s) }
 // ValidKID reports whether s is a local root kid.
 func ValidKID(s string) bool { return kidRe.MatchString(s) }
 
-// KIDOf is "lr_" + hex(sha256(ed25519 || mldsa65)[0:8]).
-func KIDOf(p identity.PublicKey) string {
-	h := sha256.New()
-	h.Write(p.Ed25519)
-	h.Write(p.MLDSA65)
-	return "lr_" + hex.EncodeToString(h.Sum(nil)[:8])
-}
+// KIDOf is "lr_" + hex(sha256(ed25519 || mldsa65)[0:8]) (identity.KeyID).
+func KIDOf(p identity.PublicKey) string { return "lr_" + identity.KeyID(p) }
 
-// Fingerprint is the first 16 bytes of sha256(ed25519 || mldsa65) in four
+// Fingerprint is the first 16 bytes of identity.Hash (sha256(ed25519 || mldsa65)) in four
 // groups of 8 hex digits.
 func Fingerprint(p identity.PublicKey) string {
-	h := sha256.New()
-	h.Write(p.Ed25519)
-	h.Write(p.MLDSA65)
-	s := hex.EncodeToString(h.Sum(nil)[:16])
+	h := identity.Hash(p)
+	s := hex.EncodeToString(h[:16])
 	return s[0:8] + "-" + s[8:16] + "-" + s[16:24] + "-" + s[24:32]
 }
 
@@ -171,7 +169,24 @@ func signObject(k *identity.Keypair, domain, kid string, body []byte) (Signed, e
 		return Signed{}, err
 	}
 	o := Signed{KID: kid, Body: body, SigEd25519: sig.Ed25519, SigMLDSA65: sig.MLDSA65}
+	if sig.PQ != nil { // a version 1 envelope has an ML-DSA-65 field only
+		o = Signed{KID: kid, Body: body, Sigs: []sigalg.Sig{{Alg: sigalg.Ed25519, KID: kid, Sig: sig.Ed25519}, {Alg: sig.PQ.Alg, KID: kid, Sig: sig.PQ.Sig}}}
+	}
 	return o, checkSize(o)
+}
+
+// verifyObject checks o under domain with pub in the envelope form the key
+// calls for: version 1 for an ML-DSA-65 key, version 2 (a signature by kid
+// for the Ed25519 and the post-quantum half) for any other.
+func verifyObject(o Signed, domain string, pub identity.PublicKey) error {
+	if pub.Alg() == sigalg.MLDSA65 {
+		return o.VerifyDomain(domain, pub) // refuses a version 2 envelope
+	}
+	if o.Sigs == nil || len(o.SigEd25519) > 0 || len(o.SigMLDSA65) > 0 {
+		return fmt.Errorf("envelope form does not match the %s key", pub.Alg())
+	}
+	keys := []sigalg.Key{{Alg: sigalg.Ed25519, Key: pub.Ed25519}, {Alg: pub.Alg(), Key: pub.PQBytes()}}
+	return sigalg.VerifyAll(keys, o.KID, append([]byte(domain), o.Body...), o.Sigs)
 }
 
 func checkSize(o Signed) error {
@@ -184,14 +199,15 @@ func checkSize(o Signed) error {
 
 func isArray(v cbor.RawMessage) bool { return len(v) > 0 && v[0]>>5 == 4 }
 
-func pubShape(raw map[string]cbor.RawMessage, key string) error {
+// pubShape requires key to be {ed25519, mldsa65}, or {ed25519, pq: {alg,
+// key}} when tagged.
+func pubShape(raw map[string]cbor.RawMessage, key string, tagged bool) error {
 	v, ok := raw[key]
 	if !ok {
 		return nil // StrictDecode reports the missing key
 	}
-	var m map[string]cbor.RawMessage
-	if err := wirecodec.Unmarshal(v, &m); err != nil || len(m) != 2 || m["ed25519"] == nil || m["mldsa65"] == nil {
-		return fail(ErrMalformed, "%s must be {ed25519, mldsa65}", key)
+	if err := identity.CheckEncoding(v, tagged); err != nil {
+		return fail(ErrMalformed, "%s: %v", key, err)
 	}
 	return nil
 }
@@ -226,7 +242,7 @@ func DecodeCredential(body []byte) (*Credential, error) {
 	if v, ok := raw["devs"]; ok && !isArray(v) {
 		return nil, fail(ErrMalformed, "devs must be an array")
 	}
-	if err := pubShape(raw, "holder_pub"); err != nil {
+	if err := pubShape(raw, "holder_pub", false); err != nil {
 		return nil, err
 	}
 	var c Credential
@@ -245,7 +261,7 @@ func (c *Credential) Check() error {
 		return fail(ErrBounds, "bad id")
 	case !kidRe.MatchString(c.RootKID):
 		return fail(ErrBounds, "bad root_kid")
-	case c.HolderPub.Validate() != nil:
+	case c.HolderPub.Validate() != nil || c.HolderPub.Tagged(): // client keys stay ML-DSA-65
 		return fail(ErrBounds, "bad holder_pub")
 	case len(c.Devs) > MaxCredentialDevs:
 		return fail(ErrBounds, "%d devs", len(c.Devs))
@@ -456,13 +472,21 @@ type DeviceCert struct {
 
 var certKeys = []string{"v", "dev", "device_pub", "root_kid", "lan_port", "nbf"}
 
+// certVersion is the device certificate version for a device key.
+func certVersion(pub identity.PublicKey) uint64 {
+	if pub.Alg() == sigalg.MLDSA65 {
+		return Version
+	}
+	return VersionTagged
+}
+
 func (c *DeviceCert) check() error {
 	switch {
-	case c.V != Version:
-		return fail(ErrBounds, "v %d", c.V)
+	case c.V != Version && c.V != VersionTagged:
+		return fmt.Errorf("%w: %w", ErrBounds, &grant.VersionError{Object: "local device certificate", V: c.V})
 	case !grant.ValidUUID(c.Dev):
 		return fail(ErrBounds, "bad dev")
-	case c.DevicePub.Validate() != nil:
+	case c.DevicePub.Validate() != nil || c.V != certVersion(c.DevicePub) || c.DevicePub.Tagged() != (c.V == VersionTagged):
 		return fail(ErrBounds, "bad device_pub")
 	case !kidRe.MatchString(c.RootKID):
 		return fail(ErrBounds, "bad root_kid")
@@ -474,12 +498,19 @@ func (c *DeviceCert) check() error {
 	return nil
 }
 
-// MintDeviceCert self-signs a device certificate with the device key.
+// MintDeviceCert self-signs a device certificate with the device key: Version
+// for an ML-DSA-65 key, VersionTagged for any other.
 func MintDeviceCert(key *identity.Keypair, dev, rootKID string, port uint16, nbf int64) (Signed, *DeviceCert, error) {
 	if key == nil {
 		return Signed{}, nil, errors.New("localmode: no device key")
 	}
-	c := DeviceCert{V: Version, Dev: dev, DevicePub: key.Public(), RootKID: rootKID, LANPort: port, NBF: nbf}
+	pub := key.Public()
+	if l, ok := pub.LegacyForm(); ok {
+		pub = l
+	} else {
+		pub = pub.TaggedForm()
+	}
+	c := DeviceCert{V: certVersion(pub), Dev: dev, DevicePub: pub, RootKID: rootKID, LANPort: port, NBF: nbf}
 	if err := c.check(); err != nil {
 		return Signed{}, nil, err
 	}
@@ -504,7 +535,11 @@ func VerifyDeviceCert(o Signed, rootKID string) (*DeviceCert, error) {
 	if err := wirecodec.Unmarshal(o.Body, &raw); err != nil {
 		return nil, fail(ErrMalformed, "%v", err)
 	}
-	if err := pubShape(raw, "device_pub"); err != nil {
+	var v uint64
+	if wirecodec.Unmarshal(raw["v"], &v) == nil && v != Version && v != VersionTagged {
+		return nil, fmt.Errorf("%w: %w", ErrBounds, &grant.VersionError{Object: "local device certificate", V: v})
+	}
+	if err := pubShape(raw, "device_pub", v == VersionTagged); err != nil {
 		return nil, err
 	}
 	var c DeviceCert
@@ -517,7 +552,7 @@ func VerifyDeviceCert(o Signed, rootKID string) (*DeviceCert, error) {
 	if o.KID != grant.KID(c.DevicePub) {
 		return nil, fail(ErrMalformed, "envelope kid is not the device key's")
 	}
-	if err := o.VerifyDomain(DomainDevice, c.DevicePub); err != nil {
+	if err := verifyObject(o, DomainDevice, c.DevicePub); err != nil {
 		return nil, fail(ErrSignature, "%v", err)
 	}
 	if c.RootKID != rootKID {

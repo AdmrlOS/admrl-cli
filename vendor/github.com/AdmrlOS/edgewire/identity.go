@@ -15,10 +15,13 @@ type PublicKeyInfo struct {
 }
 
 // PublicIdentity is a hybrid signing identity, not a TLS certificate, KEM or signalling nkey.
-// SHA256 hashes Ed25519 bytes followed by ML-DSA-65 bytes (fixed-size encodings).
+// PQ is the post-quantum half with its algorithm (ML-DSA-65 or ML-DSA-87); MLDSA65 repeats it
+// for an ML-DSA-65 identity and is zero otherwise. SHA256 hashes Ed25519 bytes followed by
+// ML-DSA-65 bytes for an ML-DSA-65 identity; for any other algorithm it is the identity
+// fingerprint SHA-256("admrl-identity/v2" 0x00 ed25519 algorithm 0x00 key) (spec/grant.md 1.3).
 type PublicIdentity struct {
-	Ed25519, MLDSA65 PublicKeyInfo
-	SHA256           string
+	Ed25519, MLDSA65, PQ PublicKeyInfo
+	SHA256               string
 }
 
 // IdentityInfo is an independently owned snapshot of the initial session binding.
@@ -34,8 +37,11 @@ func publicIdentity(p identity.PublicKey) PublicIdentity {
 	key := func(name string, b []byte) PublicKeyInfo {
 		return PublicKeyInfo{Algorithm: name, Bytes: append([]byte(nil), b...), SHA256: fmt.Sprintf("%x", sha256.Sum256(b))}
 	}
-	both := append(append([]byte(nil), p.Ed25519...), p.MLDSA65...)
-	return PublicIdentity{Ed25519: key("Ed25519", p.Ed25519), MLDSA65: key("ML-DSA-65", p.MLDSA65), SHA256: fmt.Sprintf("%x", sha256.Sum256(both))}
+	out := PublicIdentity{Ed25519: key("Ed25519", p.Ed25519), PQ: key(p.Alg(), p.PQBytes()), SHA256: fmt.Sprintf("%x", identity.Hash(p))}
+	if p.Alg() == "ML-DSA-65" {
+		out.MLDSA65 = key("ML-DSA-65", p.PQBytes())
+	}
+	return out
 }
 
 // Identity returns no verified claim while a replacement handshake is pending,

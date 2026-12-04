@@ -659,6 +659,24 @@ func WithCheckInterval(interval time.Duration) AgentOption {
 	}
 }
 
+// WithPaddedCheckSize sets the size of the datagrams this agent sends. Once a pair answers a
+// check, further checks carry a PADDING attribute (RFC 5780) that makes them this large, and the
+// pair only succeeds once one of them is answered. When the remote sends a padded check, this
+// agent pads its response to this size, whatever the size of the check, so a pair only succeeds
+// if it carries each agent's size in its direction. Keep the checks unfragmented, for example
+// with IPV6_DONTFRAG.
+func WithPaddedCheckSize(size int) AgentOption {
+	return func(a *Agent) error {
+		if a.constructed {
+			return ErrAgentOptionNotUpdatable
+		}
+
+		a.paddedCheckSize = size
+
+		return nil
+	}
+}
+
 // WithRenomination enables ICE renomination as described in draft-thatcher-ice-renomination-01.
 // When enabled, the controlling agent can renominate candidate pairs multiple times
 // and the controlled agent follows "last nomination wins" rule.
@@ -723,6 +741,26 @@ func WithIncludeLoopback() AgentOption {
 		}
 
 		a.includeLoopback = true
+
+		return nil
+	}
+}
+
+// WithRevealRelatedAddresses sends the actual related address of server-reflexive and relayed
+// candidates: the local address of a server-reflexive candidate, and the client's address as the
+// TURN server saw it for a relayed candidate. By default, the related address is 0.0.0.0 or ::
+// with port 9, as RFC 8839, Section 5.1 requires of agents that don't reveal it.
+//
+// Example:
+//
+//	agent, err := NewAgentWithOptions(WithRevealRelatedAddresses())
+func WithRevealRelatedAddresses() AgentOption {
+	return func(a *Agent) error {
+		if a.constructed {
+			return ErrAgentOptionNotUpdatable
+		}
+
+		a.revealRelatedAddresses = true
 
 		return nil
 	}
@@ -1030,6 +1068,20 @@ func WithLoggerFactory(loggerFactory logging.LoggerFactory) AgentOption {
 		// Logger factory will be passed down to objects created by the agent
 		a.loggerFactory = loggerFactory
 		a.log = loggerFactory.NewLogger("ice")
+
+		return nil
+	}
+}
+
+// WithInsecureSkipVerify controls whether TURN TLS and DTLS connections skip certificate verification.
+// By default, certificates are verified.
+func WithInsecureSkipVerify(insecureSkipVerify bool) AgentOption {
+	return func(a *Agent) error {
+		if a.constructed {
+			return ErrAgentOptionNotUpdatable
+		}
+
+		a.insecureSkipVerify = insecureSkipVerify
 
 		return nil
 	}

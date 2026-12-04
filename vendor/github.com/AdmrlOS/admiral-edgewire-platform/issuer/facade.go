@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/grant"
@@ -160,7 +162,16 @@ type OpenParams struct {
 	// entitlement, current device certificate, LAN-enabled service, CLI token
 	// or SA JWT caller). Advisory only; echoed as Opened.LANAvailable.
 	LANAvailable bool
+	// Versions are the grant versions the client advertised in the session
+	// request (`versions`); empty means [3], what a client sends that
+	// predates the field.
+	Versions []int
 }
+
+// ErrClientUpgradeRequired: the keys call for a grant version the client did
+// not advertise (409 client_upgrade_required). Nothing was signed or sent.
+var ErrClientUpgradeRequired = errors.New("issuer: client does not read the grant version this session needs")
+
 type Opened struct {
 	SessionResponse
 	// IssuerCert is the signing key's certificate (spec/trust.md section 7),
@@ -174,6 +185,13 @@ type Opened struct {
 }
 
 func (i *Issuer) Open(ctx context.Context, p OpenParams) (*Opened, error) {
+	vs := p.Versions
+	if len(vs) == 0 {
+		vs = []int{grant.Version}
+	}
+	if need := grant.VersionFor(p.ClientPub, p.DevicePub); !slices.Contains(vs, need) {
+		return nil, fmt.Errorf("%w: needs version %d", ErrClientUpgradeRequired, need)
+	}
 	p.Now = i.c.Now()
 	signer, ttl, err := i.sign(p.Now, p.Now.Add(i.c.TTL).Unix(), 0)
 	if err != nil {
@@ -322,6 +340,7 @@ func (i *Issuer) ServeTrustBundle(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(b)
 }
 
-// VerifyUsage verifies v2 only. Resolve pub from the durable (dev,sid) binding,
+// VerifyUsage verifies v2 only, in the signature form pub calls for (meter.Verify).
+// Resolve pub from the durable (dev,sid) binding,
 // then deduplicate by (dev,sid,seq); never attribute using current device tenancy.
 func VerifyUsage(r meter.UsageRecord, pub identity.PublicKey) error { return meter.Verify(pub, r) }

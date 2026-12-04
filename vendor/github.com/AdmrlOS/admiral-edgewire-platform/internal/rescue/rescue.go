@@ -16,12 +16,39 @@ import (
 	"time"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/rescuegrant"
+	"github.com/fxamacker/cbor/v2"
 )
 
 // Version is the signed rescue grant schema. Customer grants have a separate
 // schema, signing scope and application policy; their numbers are not comparable.
-const Version = 2
+// Version carries both keys in the legacy form {ed25519, mldsa65};
+// VersionTagged is the same schema with both keys in the tagged form
+// {ed25519, pq: {alg, key}}, used when either key is not ML-DSA-65.
+const (
+	Version       = 2
+	VersionTagged = 3
+)
+
+// VersionFor is the rescue grant version for these keys.
+func VersionFor(client, device identity.PublicKey) int {
+	if client.Alg() != sigalg.MLDSA65 || device.Alg() != sigalg.MLDSA65 {
+		return VersionTagged
+	}
+	return Version
+}
+
+// formKeys writes both keys in the form of the grant's version.
+func formKeys(g *grant.Grant) {
+	for _, k := range []*identity.PublicKey{&g.ClientPub, &g.DevicePub} {
+		if g.V == VersionTagged {
+			*k = k.TaggedForm()
+		} else if l, ok := k.LegacyForm(); ok {
+			*k = l
+		}
+	}
+}
 
 // ALPN is the rescue application protocol identifier (versioned
 // independently of the customer ALPN).
@@ -86,9 +113,12 @@ func Params(g *grant.Grant) (grant.Params, error) {
 // Validate applies the rescue rules to a decoded grant.
 func Validate(g *grant.Grant) error {
 	b, ok := binding[g.Application]
+	tagged := g.V == VersionTagged
 	switch {
-	case g.V != Version:
-		return grant.Bad("unsupported rescue version %d", g.V)
+	case g.V != Version && !tagged:
+		return grant.Unsupported("rescue grant", uint64(g.V)) // #nosec G115 -- error text only
+	case g.V != VersionFor(g.ClientPub, g.DevicePub) || g.ClientPub.Tagged() != tagged || g.DevicePub.Tagged() != tagged:
+		return grant.Bad("public keys do not match rescue version %d", g.V)
 	case !ok:
 		return grant.Bad("unknown rescue application %q", g.Application)
 	case g.Scope != grant.ScopeRescue:
@@ -136,9 +166,13 @@ func Decode(sg grant.SignedGrant) (*grant.Grant, error) {
 	if len(sg.Grant) > 64<<10 {
 		return nil, grant.Bad("rescue grant too large")
 	}
-	var raw map[string]any
+	var raw map[string]cbor.RawMessage
 	if err := grant.Unmarshal(sg.Grant, &raw); err != nil {
 		return nil, grant.Bad("decode: %v", err)
+	}
+	var v uint64
+	if grant.Unmarshal(raw["v"], &v) == nil && v != Version && v != VersionTagged {
+		return nil, grant.Unsupported("rescue grant", v)
 	}
 	for _, key := range []string{"v", "sid", "org", "dev", "principal", "scope", "application", "client_pub", "device_pub", "targets", "paths", "ice_servers", "preset", "overrides", "limits", "nbf", "exp"} {
 		if _, ok := raw[key]; !ok {
@@ -147,6 +181,11 @@ func Decode(sg grant.SignedGrant) (*grant.Grant, error) {
 	}
 	if len(raw) != 17 {
 		return nil, grant.Bad("unexpected rescue fields")
+	}
+	for _, key := range []string{"client_pub", "device_pub"} {
+		if err := identity.CheckEncoding(raw[key], v == VersionTagged); err != nil {
+			return nil, grant.Bad("%s: %v", key, err)
+		}
 	}
 	var w wire
 	if err := grant.UnmarshalStrict(sg.Grant, &w); err != nil {
@@ -194,10 +233,15 @@ func Verify(t *grant.TrustStore, sg grant.SignedGrant) (*grant.Grant, error) {
 	return g, nil
 }
 
-// Sign validates and signs a rescue grant.
+// Sign validates and signs a rescue grant. A grant of Version gets the
+// version its keys call for (VersionFor) and its keys in that version's form.
 func Sign(i *grant.Issuer, g *grant.Grant) (grant.SignedGrant, error) {
 	if g.ICEServers == nil {
 		g.ICEServers = []grant.ICEServer{}
+	}
+	if g.V == Version {
+		g.V = VersionFor(g.ClientPub, g.DevicePub)
+		formKeys(g)
 	}
 	if err := Validate(g); err != nil {
 		return grant.SignedGrant{}, err

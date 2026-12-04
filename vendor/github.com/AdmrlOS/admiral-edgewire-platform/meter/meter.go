@@ -4,10 +4,14 @@
 package meter
 
 import (
+	"encoding/json"
 	"errors"
 
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
 	"github.com/fxamacker/cbor/v2"
+
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/sigform"
 )
 
 // Domain separates usage signatures from every other signature the device
@@ -52,7 +56,8 @@ type UsageRecord struct {
 	// Sig is the device's hybrid signature over Domain || deterministic CBOR
 	// of the record without Sig (see SigningBytes). JSON carries the halves
 	// as sig_ed25519 / sig_mldsa65, standard base64 as encoding/json does
-	// for byte strings.
+	// for byte strings. A device whose key is not ML-DSA-65 signs into
+	// sig_pq {alg, kid, sig} instead of sig_mldsa65.
 	Sig *identity.Signature `cbor:"sig,omitempty" json:"sig,omitempty"`
 }
 
@@ -95,16 +100,40 @@ func Sign(k *identity.Keypair, r *UsageRecord) error {
 }
 
 // Verify checks the record's signature against the device's public key (both
-// halves must verify). An unsigned record never verifies.
+// halves must verify, in the form the key calls for: sig_mldsa65 for an
+// ML-DSA-65 key, sig_pq for any other). An unsigned record never verifies.
 func Verify(pub identity.PublicKey, r UsageRecord) error {
 	if r.Sig == nil {
 		return errors.New("meter: record is not signed")
+	}
+	if err := sigform.Check(pub, *r.Sig); err != nil {
+		return err
 	}
 	msg, err := r.SigningBytes()
 	if err != nil {
 		return err
 	}
 	return identity.Verify(pub, msg, *r.Sig)
+}
+
+// pqSig is a sig_pq signature without the sig_mldsa65 member.
+type pqSig struct {
+	Ed25519 []byte      `json:"sig_ed25519"`
+	PQ      *sigalg.Sig `json:"sig_pq"`
+}
+
+// MarshalJSON is the default encoding, except that a sig_pq signature has no
+// sig_mldsa65 member (spec/wire.md 11.2: sig_pq in place of sig_mldsa65;
+// strict decoders refuse null).
+func (r UsageRecord) MarshalJSON() ([]byte, error) {
+	type plain UsageRecord
+	if r.Sig == nil || r.Sig.PQ == nil || r.Sig.MLDSA65 != nil {
+		return json.Marshal(plain(r))
+	}
+	return json.Marshal(struct {
+		plain
+		Sig pqSig `json:"sig"`
+	}{plain(r), pqSig{r.Sig.Ed25519, r.Sig.PQ}})
 }
 
 // MsgID is the JetStream de-duplication id.

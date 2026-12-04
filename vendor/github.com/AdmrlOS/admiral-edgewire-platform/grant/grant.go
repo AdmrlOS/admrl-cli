@@ -9,6 +9,7 @@ type Issuer = impl.Issuer
 type TrustStore = impl.TrustStore
 type TrustedKey = impl.TrustedKey
 type TrustEntry = impl.TrustEntry
+type TrustKey = impl.TrustKey
 type TrustConfig = impl.TrustConfig
 type ICEServer = impl.ICEServer
 type Paths = impl.Paths
@@ -18,6 +19,10 @@ type TransportParams = impl.TransportParams
 type Params = impl.Params
 type Tracker = impl.Tracker
 type Change = impl.Change
+
+// VersionError names an object version a verifier does not implement; it
+// unwraps to ErrUnsupportedVersion.
+type VersionError = impl.VersionError
 
 var NewIssuer = impl.NewIssuer
 var NewTrustStore = impl.NewTrustStore
@@ -44,9 +49,16 @@ var PeekVersion = impl.PeekVersion
 var SignedBytes = impl.SignedBytes
 var SortTargets = impl.SortTargets
 
+// VersionFor is the grant version for these keys (VersionTagged when any is
+// not ML-DSA-65); Supported and SupportedVersions are what this module verifies.
+var VersionFor = impl.VersionFor
+var Supported = impl.Supported
+var SupportedVersions = impl.SupportedVersions
+
 const (
 	Domain                     = impl.Domain
 	Version                    = impl.Version
+	VersionTagged              = impl.VersionTagged
 	ApplicationWorkloadForward = impl.ApplicationWorkloadForward
 	ScopeStandard              = impl.ScopeStandard
 	MaxLifetime                = impl.MaxLifetime
@@ -69,6 +81,9 @@ var (
 	ErrUnknown       = impl.ErrUnknown
 	ErrTargetDenied  = impl.ErrTargetDenied
 	ErrLimitExceeded = impl.ErrLimitExceeded
-	LivenessFast     = impl.LivenessFast
-	LivenessEconomy  = impl.LivenessEconomy
+	// ErrUnsupportedVersion is wrapped by every refusal of an unknown grant,
+	// device certificate or LAN credential version.
+	ErrUnsupportedVersion = impl.ErrUnsupportedVersion
+	LivenessFast          = impl.LivenessFast
+	LivenessEconomy       = impl.LivenessEconomy
 )

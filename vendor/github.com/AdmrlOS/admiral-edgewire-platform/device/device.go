@@ -141,7 +141,7 @@ func (s *Server) Open(ctx context.Context, raw []byte) signal.OpenReply {
 	if err := grant.UnmarshalStrict(raw, &sg); err != nil {
 		return denied(session.GrantInvalid)
 	}
-	if v, ok := grant.PeekVersion(sg.Grant); ok && v != grant.Version {
+	if v, ok := grant.PeekVersion(sg.Grant); ok && !grant.Supported(v) {
 		return denied(session.Unsupported)
 	}
 	g, err := s.c.Trust.Verify(sg)

@@ -36,7 +36,13 @@ type lanWorld struct {
 // ADMRL_CONFIG_DIR). It adds the world's roots to the trust file.
 func newLANWorld(t *testing.T, apiURL string, extraTrust []map[string]string) *lanWorld {
 	t.Helper()
-	w := &lanWorld{World: rescuelantest.New(t, testOrg, testDevice, testFleet)}
+	return newLANWorldOf(t, rescuelantest.New(t, testOrg, testDevice, testFleet), apiURL, extraTrust)
+}
+
+// newLANWorldOf is newLANWorld around world.
+func newLANWorldOf(t *testing.T, world *rescuelantest.World, apiURL string, extraTrust []map[string]string) *lanWorld {
+	t.Helper()
+	w := &lanWorld{World: world}
 	entries := append(w.RootEntries(), extraTrust...)
 	b, _ := json.Marshal(entries)
 	tp := filepath.Join(t.TempDir(), "trust.json")

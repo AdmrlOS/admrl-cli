@@ -1,5 +1,5 @@
 // Package issuer holds what the Admiral backend needs from EdgeWire: customer
-// grant v3 minting and re-issue (the facade proper is phase 3), TURN REST credentials and the NATS session-role shape. It imports
+// grant v3 and v5 minting and re-issue (the facade proper is phase 3), TURN REST credentials and the NATS session-role shape. It imports
 // no Admiral code; the NATS JWT minter is an interface the backend satisfies.
 package issuer
 
@@ -66,7 +66,8 @@ type MintParams struct {
 
 // MintGrant builds, validates (spec/grant.md section 3 rules 3, 4, 5, 7) and
 // signs a first customer grant: rev 1, sorted exact targets, paths.relay
-// only.
+// only. The grant version is the one the keys call for (grant.VersionFor:
+// 5 when either key is not ML-DSA-65, else 3).
 func MintGrant(iss *grant.Issuer, p MintParams) (grant.SignedGrant, *grant.Grant, error) {
 	if iss == nil {
 		return grant.SignedGrant{}, nil, errors.New("issuer: no signing key")
@@ -123,7 +124,7 @@ func MintGrant(iss *grant.Issuer, p MintParams) (grant.SignedGrant, *grant.Grant
 		servers = append(servers, grant.ICEServer{URLs: p.TURNURLs, Username: user, Credential: cred})
 	}
 	g := &grant.Grant{
-		V: grant.Version, Rev: 1, Application: grant.ApplicationWorkloadForward, SID: sid, Org: p.Org, Dev: p.Dev,
+		V: grant.VersionFor(p.ClientPub, p.DevicePub), Rev: 1, Application: grant.ApplicationWorkloadForward, SID: sid, Org: p.Org, Dev: p.Dev,
 		Principal: p.Principal, Scope: grant.ScopeStandard, ClientPub: p.ClientPub, DevicePub: p.DevicePub,
 		Targets: grant.SortTargets(p.Targets), Paths: grant.Paths{Relay: relay}, ICEServers: servers,
 		Preset: p.Preset, Overrides: p.Overrides, Limits: p.Limits, Liveness: p.Liveness,

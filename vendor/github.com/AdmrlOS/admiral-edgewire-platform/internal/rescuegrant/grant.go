@@ -6,7 +6,6 @@ package grant
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"sort"
 	"time"
 
+	cgrant "github.com/AdmrlOS/admiral-edgewire-platform/internal/customer/grant"
 	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/identity"
 	"github.com/fxamacker/cbor/v2"
 )
@@ -221,14 +221,22 @@ func Bad(format string, a ...any) error {
 
 func bad(format string, a ...any) error { return Bad(format, a...) }
 
-// KID derives the key id from the public key: first 8 bytes of
-// sha256(ed25519 || mldsa65), hex.
-func KID(pub identity.PublicKey) string {
-	h := sha256.New()
-	h.Write(pub.Ed25519)
-	h.Write(pub.MLDSA65)
-	return hex.EncodeToString(h.Sum(nil)[:8])
+// ErrUnsupportedVersion and VersionError are the customer ones: one sentinel
+// for every object version a verifier does not implement.
+var ErrUnsupportedVersion = cgrant.ErrUnsupportedVersion
+
+// VersionError names an object version a verifier does not implement.
+type VersionError = cgrant.VersionError
+
+// Unsupported returns a *VersionError for object version v, wrapping
+// ErrInvalid.
+func Unsupported(object string, v uint64) error {
+	return fmt.Errorf("%w: %w", ErrInvalid, &VersionError{Object: object, V: v})
 }
+
+// KID derives the key id from the public key: first 8 bytes of
+// sha256(ed25519 || mldsa65), hex (identity.KeyID).
+func KID(pub identity.PublicKey) string { return identity.KeyID(pub) }
 
 // Issuer signs grants.
 type Issuer struct {

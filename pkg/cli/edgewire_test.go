@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +53,25 @@ type ewFixture struct {
 	rescueLAN atomic.Bool
 	// roots are the trust file entries the fixture installed.
 	roots []map[string]string
+	// need, when set, is the grant version both session routes require
+	// instead of the one the keys call for (a device newer than this build).
+	need atomic.Int32
+	// customerV and rescueV are the versions of the last grants minted.
+	customerV, rescueV atomic.Int32
+}
+
+// listed is the backend's version check (grantVersions/Issuer.Open): need
+// must be in versions, absent meaning [def].
+func listed(versions []uint64, need, def int) bool {
+	if len(versions) == 0 {
+		return need == def
+	}
+	return slices.Contains(versions, uint64(need)) // #nosec G115 -- test grant versions are small
+}
+
+// replyUpgrade is the backend's 409 client_upgrade_required.
+func replyUpgrade(w http.ResponseWriter) {
+	reply(w, 409, "this device needs a newer client: update the CLI or SDK", map[string]any{"error_code": "client_upgrade_required"})
 }
 
 // trustEntries are the fixture's trust file entries (to merge with others).
@@ -64,7 +84,11 @@ func (f *ewFixture) setExecScript(sc func(execproto.StartRequest, io.ReadWriter)
 	f.mu.Unlock()
 }
 
-func newEWFixture(t *testing.T) *ewFixture {
+func newEWFixture(t *testing.T) *ewFixture { return newEWFixtureKey(t, nil) }
+
+// newEWFixtureKey is newEWFixture with the device key devKey (nil: a new
+// ML-DSA-65 key).
+func newEWFixtureKey(t *testing.T, devKey *identity.Keypair) *ewFixture {
 	t.Helper()
 	d := newDocAPI(t)
 	d.devicesByName()
@@ -146,7 +170,9 @@ func newEWFixture(t *testing.T) *ewFixture {
 		t.Fatal(err)
 	}
 	t.Setenv("ADMRL_EDGEWIRE_TRUST", kp)
-	devKey := mustv(identity.Generate())
+	if devKey == nil {
+		devKey = mustv(identity.Generate())
+	}
 	session := func(kind string) http.HandlerFunc {
 		isExec := kind == "exec"
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +187,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 			var body struct {
 				Targets   []string       `json:"targets"`
 				ClientPub *clientPubJSON `json:"client_pub"`
+				Versions  []uint64       `json:"versions"`
 			}
 			switch kind {
 			case "exec":
@@ -172,6 +199,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 					ClientPub *clientPubJSON `json:"client_pub"`
 					NATSPub   string         `json:"nats_pub"`
 					Service   string         `json:"service"`
+					Versions  []uint64       `json:"versions,omitempty"`
 				}
 				dec := json.NewDecoder(bytes.NewReader(raw))
 				dec.DisallowUnknownFields()
@@ -183,7 +211,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 					reply(w, 400, "device_id must be a device UUID, pub_key a valid session public key", nil)
 					return
 				}
-				body.ClientPub = strict.ClientPub
+				body.ClientPub, body.Versions = strict.ClientPub, strict.Versions
 			default:
 				_ = json.Unmarshal(raw, &body)
 			}
@@ -202,6 +230,14 @@ func newEWFixture(t *testing.T) *ewFixture {
 				reply(w, 400, err.Error(), nil)
 				return
 			}
+			need := rescue.GrantVersionFor(cpub, devKey.Public())
+			if n := f.need.Load(); n != 0 {
+				need = int(n)
+			}
+			if !listed(body.Versions, need, rescue.GrantVersion) {
+				replyUpgrade(w)
+				return
+			}
 			f.mu.Lock()
 			app, mode := f.forceApp, f.forceMode
 			f.mu.Unlock()
@@ -216,6 +252,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 				t.Error(err)
 				return
 			}
+			f.rescueV.Store(int32(g.V)) // #nosec G115 -- grant versions are small
 			sig, err := rescue.NewNATS(nc, rescue.SideDevice, g.Dev, g.SID)
 			if err != nil {
 				t.Error(err)
@@ -308,6 +345,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 			} `json:"client_pub"`
 			Liveness  string          `json:"liveness"`
 			ClientICE *signal.ICEInfo `json:"client_ice,omitempty"`
+			Versions  []uint64        `json:"versions,omitempty"`
 		}
 		dec := json.NewDecoder(strings.NewReader(raw))
 		dec.DisallowUnknownFields()
@@ -325,6 +363,14 @@ func newEWFixture(t *testing.T) *ewFixture {
 			t.Error(err)
 			return
 		}
+		need := grant.VersionFor(pub, devKey.Public())
+		if n := f.need.Load(); n != 0 {
+			need = int(n)
+		}
+		if !listed(req.Versions, need, grant.Version) {
+			replyUpgrade(w)
+			return
+		}
 		now, ttl := time.Now(), time.Minute
 		f.mu.Lock()
 		short := f.shortCustomer
@@ -337,6 +383,7 @@ func newEWFixture(t *testing.T) *ewFixture {
 			t.Error(err)
 			return
 		}
+		f.customerV.Store(int32(g.V)) // #nosec G115 -- grant versions are small
 		d.on("POST /v1/edgewire/sessions/"+g.SID+"/renew", func(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer admrl_ew_") || r.Header.Get("X-Organization-ID") != testOrg {
 				t.Error("customer renewal auth/org")

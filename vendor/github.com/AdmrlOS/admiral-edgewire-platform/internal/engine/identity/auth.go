@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/sigalg"
+	"github.com/AdmrlOS/admiral-edgewire-platform/internal/engine/wirecodec"
 )
 
 // AuthDomain, AuthExporterLabel and ExporterLen are fixed by the wire spec.
@@ -21,10 +24,40 @@ const (
 	RoleDevice Role = "device"
 )
 
-// Auth is the first control-stream message from each side.
+// Auth is the first control-stream message from each side. Version 1
+// {role, sig_ed25519, sig_mldsa65} is signed by an ML-DSA-65 key, version 2
+// {role, sig_ed25519, sig_pq} by any other key (spec/wire.md section 6.3).
 type Auth struct {
 	Role Role `cbor:"role"`
 	Signature
+}
+
+type authV1 struct {
+	Role    Role   `cbor:"role"`
+	Ed25519 []byte `cbor:"sig_ed25519"`
+	MLDSA65 []byte `cbor:"sig_mldsa65"`
+}
+
+type authV2 struct {
+	Role    Role        `cbor:"role"`
+	Ed25519 []byte      `cbor:"sig_ed25519"`
+	PQ      *sigalg.Sig `cbor:"sig_pq"`
+}
+
+// authAll has no marshal methods: an invalid Auth holding both signature
+// forms encodes whole.
+type authAll Auth
+
+// MarshalCBOR encodes version 1 (the bytes of before version 2) when PQ is
+// nil, else version 2.
+func (a Auth) MarshalCBOR() ([]byte, error) {
+	switch {
+	case a.PQ == nil:
+		return wirecodec.Marshal(authV1{a.Role, a.Ed25519, a.MLDSA65})
+	case a.MLDSA65 == nil:
+		return wirecodec.Marshal(authV2{a.Role, a.Ed25519, a.PQ})
+	}
+	return wirecodec.Marshal(authAll(a))
 }
 
 // AuthInput is what a signer binds itself to. Local and Peer are the raw

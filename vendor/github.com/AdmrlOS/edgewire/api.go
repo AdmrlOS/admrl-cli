@@ -78,6 +78,8 @@ func (a apiClient) call(ctx context.Context, method, url, token, org string, bod
 			kind = "device_unsupported"
 		case "device_busy":
 			kind = "busy"
+		case "client_upgrade_required":
+			kind = "client_upgrade_required"
 		}
 		e := &Error{Kind: kind, Code: res.StatusCode, Op: "control-plane", RelayNotEntitled: data.RelayNotEntitled}
 		// spec/lan.md 6.1 rule 3: an edge/proxy 502/503/504 page means the
