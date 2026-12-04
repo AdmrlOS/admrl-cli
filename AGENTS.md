@@ -8,6 +8,7 @@ The customer command-line tool `admrl` for the Admiral control plane, module `gi
 |---|---|---|---|
 | Admiral control plane, CLI routes | CLI calls out (HTTPS JSON) | `/v1/cli/auth/{device,token,logout}` (OAuth 2.0 device authorization, RFC 8628), `/v1/cli/whoami`, session credentials `/v1/cli/workload/exec/session`, `/v1/cli/dev/session`, `/v1/cli/files/session` and their renew/end routes. Header `X-Organization-ID`. Default API `https://api.admrl.co` | `pkg/api/client.go`, `pkg/api/raw.go`, `pkg/login` |
 | Admiral control plane, resources | CLI calls out | `/v1/{devices,fleets,configurations,rollouts,organisations}` and `/v1/<plural>/<id>/document` (GET, PUT, POST `:render`); 409 maps to exit 3 | `pkg/cli/docs.go`, `compose.go`, `rollout.go`, `rollback.go`, `dump.go`, `service.go`, `device_exit.go`, `duplicate.go`, `complete.go`; documents kept as generic maps in `internal/documents` |
+| Admiral control plane, customer-held control | CLI calls out | `/v1/control/sets/{name}` (GET, PUT chain), `/chain?from=`, `/delegations[/{id}]` (GET, PUT), `/devices` (read-back), and the `control` field of `PUT /v1/fleets/{id}/security-policy`; key sets and delegations are admrl-core `api/orgcontrol`, built, signed and verified locally | `pkg/cli/control.go`, `pkg/cli/control_store.go` (keys in `~/.admrl-control`, never the config dir) |
 | Admiral control plane, onboarding | CLI calls out, no `admrl login` | `/v1/onboard/start`, `/v1/onboard/sessions/...` with a one-time onboard token | `internal/onboard/session.go`, `pkg/cli/onboard*.go` |
 | EdgeWire SDK (`github.com/AdmrlOS/edgewire`) | CLI imports | root `edgewire.Open`, `edgewire.NewClient(ClientOptions{TrustJSON, HTTPClient})`, `edgewire.Forward("udp://...")` for `edgewire forward` and `edgewire stdio`; `/v1/edgewire/token` for `edgewire token` | `pkg/cli/edgewire.go`, `edgewire_udp.go`, `sdk_error.go`, `sdk_identity.go`, `pkg/api/client.go` |
 | Device agent (`github.com/AdmrlOS/admiral-init`) | CLI dials the device over EdgeWire | workload exec frames (`type u8 | length u32 BE | payload`), devsync wire protocol, onboard kit JSON | `internal/execproto`, `internal/execclient`, `internal/devsync`, `pkg/sshproxy`, `internal/onboard/{kit,compose,inplace}.go` |
@@ -48,6 +49,7 @@ Environment the CLI reads (from `README.md` and the code):
 | `ADMRL_ONBOARD_TOKEN` | onboard token (as `--token`) |
 | `ADMRL_BUILD_IMAGE` | replaces the pinned `admrl build` tools image; development only, not in help |
 | `ADMRL_BUILD_USAGE=off` | turns off the usage telemetry tier baked into `admrl build` media; deliberately undocumented (not in help, README or docs) |
+| `ADMRL_CONTROL_KEYS` | keys directory of `admrl control` (as `--keys`; default `~/.admrl-control`) |
 | `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | colour decision |
 
 ## Build, test, verify

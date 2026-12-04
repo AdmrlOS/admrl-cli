@@ -144,20 +144,28 @@ func (e *Env) docClient(df *docFlags) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.OrgID, err = e.currentOrg(df); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// currentOrg is the organisation of a command: --org, $ADMRL_ORG, then the
+// one saved with the login (`admrl use-org`).
+func (e *Env) currentOrg(df *docFlags) (string, error) {
 	org := df.org
 	if org == "" {
 		org = os.Getenv("ADMRL_ORG")
 	}
-	if org == "" {
+	if org == "" && e.store != nil {
 		if saved, err := e.store.Load(); err == nil {
 			org = saved.Org
 		}
 	}
 	if org == "" {
-		return nil, usageErr("no organisation selected: pass --org <id>, set ADMRL_ORG, or run `admrl use-org <id>`")
+		return "", usageErr("no organisation selected: pass --org <id>, set ADMRL_ORG, or run `admrl use-org <id>`")
 	}
-	c.OrgID = org
-	return c, nil
+	return org, nil
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

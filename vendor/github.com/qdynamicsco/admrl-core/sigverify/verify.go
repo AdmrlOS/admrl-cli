@@ -46,7 +46,8 @@ type Result struct {
 // requires that is not revoked. An entry with pub and no keys completes with
 // its Ed25519 signature alone. Revoked kids and algorithms are ignored as if
 // absent. Signatures of unknown algorithms, wrong sizes or unknown kids are
-// ignored. When the trust set holds a witness entry that is not revoked, a
+// ignored. An entry of RoleEnvelope counts only for PurposeEnvelope.
+// When the trust set holds a witness entry that is not revoked, a
 // root-class purpose needs a complete build set and a complete witness set;
 // otherwise one complete set from any entry. On failure the Result still
 // lists the sets that completed.
@@ -101,7 +102,7 @@ func evaluate(trust []Entry, pol *Policy, purpose Purpose, signed func(kid strin
 		}
 	}
 	var required []string
-	for _, f := range append(slices.Clone(base), pol.Require[purpose]...) {
+	for _, f := range append(slices.Clone(base), pol.require(purpose)...) {
 		if !known[f] {
 			return Result{}, ErrUnknownFamily
 		}
@@ -132,6 +133,10 @@ func evaluate(trust []Entry, pol *Policy, purpose Purpose, signed func(kid strin
 	var haveBuild, haveWitness bool
 	for i := range trust {
 		e := &trust[i]
+		// An envelope issuer entry signs envelopes and nothing else.
+		if e.role() == RoleEnvelope && purpose != PurposeEnvelope {
+			continue
+		}
 		if pol.revokedKid(e.KeyID) || !complete(e, algs, pol, required, signed) {
 			continue
 		}

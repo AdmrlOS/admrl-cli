@@ -10,7 +10,8 @@ import (
 // each purpose needs.
 type Purpose string
 
-// Purposes. Release, board and policy are root class; the rest are online.
+// Purposes. Release, board, policy and envelope-issuer are root class; the
+// rest are online.
 const (
 	PurposeRelease  Purpose = "release"
 	PurposeBoard    Purpose = "board"
@@ -19,12 +20,16 @@ const (
 	PurposeToken    Purpose = "token"
 	PurposeIdentity Purpose = "identity"
 	PurposeEnvelope Purpose = "envelope"
+	// PurposeEnvelopeIssuer is the root-signed envelope issuer certificate
+	// (api/envelope). A policy that does not name it requires for it what it
+	// requires for PurposeRelease.
+	PurposeEnvelopeIssuer Purpose = "envelope-issuer"
 )
 
 // RootClass reports whether p is a root-class purpose (two signer roles when
 // a witness is trusted, a floor of two families).
 func (p Purpose) RootClass() bool {
-	return p == PurposeRelease || p == PurposeBoard || p == PurposePolicy
+	return p == PurposeRelease || p == PurposeBoard || p == PurposePolicy || p == PurposeEnvelopeIssuer
 }
 
 // PolicySchema is the schema string of a crypto policy.
@@ -50,6 +55,16 @@ type Revoked struct {
 	Kids []string `json:"kids,omitempty"`
 }
 
+// require is the families p names for purpose. PurposeEnvelopeIssuer falls
+// back to PurposeRelease, so policies signed before it existed keep
+// tightening the default and apply their release families to it.
+func (p *Policy) require(purpose Purpose) []string {
+	if fams, ok := p.Require[purpose]; ok || purpose != PurposeEnvelopeIssuer {
+		return fams
+	}
+	return p.Require[PurposeRelease]
+}
+
 func (p *Policy) revokedAlg(a string) bool { return slices.Contains(p.Revoked.Algs, a) }
 func (p *Policy) revokedKid(k string) bool { return slices.Contains(p.Revoked.Kids, k) }
 
@@ -61,7 +76,7 @@ func DefaultPolicy() *Policy {
 	return &Policy{
 		Schema: PolicySchema,
 		Require: map[Purpose][]string{
-			PurposeRelease: root(), PurposeBoard: root(), PurposePolicy: root(),
+			PurposeRelease: root(), PurposeBoard: root(), PurposePolicy: root(), PurposeEnvelopeIssuer: root(),
 			PurposeGrant: online(), PurposeToken: online(), PurposeIdentity: online(), PurposeEnvelope: online(),
 		},
 	}
@@ -118,9 +133,13 @@ func (p *Policy) Tightens(prev *Policy) error {
 	if p.Sequence <= prev.Sequence {
 		return fmt.Errorf("sigverify: policy sequence %d is not above %d", p.Sequence, prev.Sequence)
 	}
-	for purpose, fams := range prev.Require {
-		for _, f := range fams {
-			if !slices.Contains(p.Require[purpose], f) {
+	purposes := []Purpose{PurposeEnvelopeIssuer} // may be implicit in prev (see require)
+	for purpose := range prev.Require {
+		purposes = append(purposes, purpose)
+	}
+	for _, purpose := range purposes {
+		for _, f := range prev.require(purpose) {
+			if !slices.Contains(p.require(purpose), f) {
 				return fmt.Errorf("sigverify: policy drops family %q for %q", f, purpose)
 			}
 		}

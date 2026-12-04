@@ -62,6 +62,16 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl version` | print the version, commit, build date, Go version and platform (`admrl --version` prints one line) |
 | `admrl onboard [--token aot_...] [--api URL] [--disk DEV] [--stage DEV] [--handoff kexec\|bootnext] [--no-capture] [--yes] [--dry-run]` | **Linux, as root, on the machine itself; no `admrl login`.** Replace this machine's OS with Admiral using a one-time onboard token from the dashboard (`--token` or `ADMRL_ONBOARD_TOKEN`; API from `--api`, `ADMRL_API_URL`, `ADMRL_API`). Checks the machine first (UEFI, Secure Boot off, a fixed whole disk of at least 16 GiB, memory for the installer plus 512 MiB, free space, ext4/xfs directly on a partition of the target disk, kexec or an ESP for BootNext; nothing is written if a check fails), starts the session, waits for the profile's installer build, shows what is erased and asks you to type the disk name (`--yes` skips it). The installer is downloaded (resumable) to `/var/lib/admrl-onboard`, or raw onto a spare disk with `--stage`, verified by reading every extent back through the whole-disk device, listed in `onboard.map`, and started with kexec or a one-shot UEFI BootNext. The installer erases the disk only after it has verified its files in RAM; any earlier failure restarts the current system. `--dry-run` stops before the first write. On other systems it exits 2 |
 | `admrl build [-f admiral.yaml] [--board ID] [--compose FILE] [--format iso\|img] [-o FILE]`<br>`admrl build --check`<br>`admrl build boards` | **No `admrl login`.** Build installer or disk media from a docker compose file plus `admiral.yaml`; the device runs the compose services from images on the media and can be claimed later. `--check` translates only. See "Building media from a compose file" |
+| `admrl control signer new --kid NAME [--out FILE]`<br>`admrl control signer list`<br>`admrl control signer show KID` | **No `admrl login`.** Customer-held control: make, list and show signer keys on this machine (see "Customer-held control") |
+| `admrl control init [--name NAME] --threshold M --signer FILE... [--mode observe\|enforce] [--out FILE]` | **No API call.** Propose version 1 of a key set for the current organisation (unsigned proposal file) |
+| `admrl control change [--name NAME] [--add-signer FILE]... [--remove-signer KID]... [--threshold M] [--mode observe\|enforce] [--revoke ID]... [--out FILE]` | propose the next version, built on the newest verified chain |
+| `admrl control sign PROPOSAL [--kid KID]` | **No `admrl login`.** Show what a proposal changes and add this machine's signature; signing twice changes nothing |
+| `admrl control submit PROPOSAL` | verify the signatures on this machine, upload, keep the verified chain |
+| `admrl control delegate new [--name NAME] --delegate FILE --classes CLASS,... --scope FLEET,...\|* --days N [--out FILE]`<br>`admrl control delegate list [--json]`<br>`admrl control delegate show ID [--json]` | propose a delegation (at most 90 days); list them; show one verified against the local chain |
+| `admrl control status [--name NAME] [--json]` | newest version, mode, threshold, signers, fingerprint (verified locally, or marked "not verified locally"), following fleets, delegations with expired and revoked marked |
+| `admrl control verify [--name NAME] [--json]` | what each device of the following fleets reports, compared with the local verified chain; exits 1 when a device reports another key set or organisation (organisation admin) |
+| `admrl control follow FLEET [--name NAME]`<br>`admrl control unfollow FLEET` | make a fleet follow a key set, or stop (devices keep what they pinned) |
+| `admrl control export [--name NAME] --out FILE` | write the verified chain as the device file (`admrl org-control enrol FILE` on the device, or the installer's `preload/org-control.cbor`) and print its fingerprint |
 
 ### Help, completion and colour
 
@@ -274,6 +284,8 @@ keys, `role` `root` or `issuer` (absent = issuer), that replaces the embedded
 production file entirely). Production roots and the bounded legacy issuer keys
 are embedded; normal users do not need an override file. An empty or invalid
 override fails closed rather than falling back to the embedded file.
+`ADMRL_CONTROL_KEYS`: the keys directory of `admrl control` (default
+`~/.admrl-control`).
 
 ## Building media from a compose file
 
@@ -375,6 +387,71 @@ fields such as `services.<name>.image` are plain `key=value` paths.
 emptying it. Use `--set env.LOG_LEVEL=` for a blank value. `--unset` remains a
 compatibility alias for `--reset`. `--expires 2h` sets an expiry; `--clear` removes
 the entire override and its expiry.
+
+## Customer-held control
+
+Your organisation's own keys decide what the devices of the fleets that follow
+a key set accept. Admiral stores and delivers the key set; it cannot change it,
+and your private keys never leave the machines that hold them.
+
+**Keys.** `admrl control signer new --kid alice` makes an Ed25519 and an
+ML-DSA-87 key, stores the private key in `~/.admrl-control/alice.key` and
+writes the public signer file `alice.signer.json` to hand on. The keys
+directory (`--keys DIR` or `ADMRL_CONTROL_KEYS`) is never the login's config
+directory, must be mode 0700 and each key file 0600; anything other users can
+reach is refused. Back the key files up offline: with fewer than the threshold
+of signers left, an enforcing device can only be recovered at the device.
+
+**A 2-of-3 key set, three people on three machines.**
+
+```sh
+admrl control init --threshold 2 --signer alice.signer.json --signer bob.signer.json --signer carol.signer.json
+admrl control sign default-v1.proposal.json            # alice, then pass the file to bob
+admrl control sign default-v1.proposal.json            # bob, on his machine
+admrl control submit default-v1.proposal.json
+admrl control follow prod
+admrl control change --add-signer dave.signer.json     # next version: 2 of the current set and 2 of the new
+admrl control delegate new --delegate ci.signer.json --classes config,release --scope prod --days 30
+admrl control verify
+admrl control export --out org-control.cbor            # for enrolment at the device
+```
+
+`--name NAME` (`[a-z0-9-]`, up to 27) keeps several key sets per organisation,
+for example to enforce on a pilot fleet first; the key set's `org` field is the
+organisation id, or `<organisation id>:<name>`.
+
+**Trust.** The CLI uploads only what it built and verified, and verifies what
+it downloads against its own copy of the chain (`~/.admrl-control/chains/`):
+every new version must follow the newest it holds. A history that does not is
+refused loudly and never adopted. A machine with no chain yet takes the API's
+history once, verified from version 1, and says so; compare the fingerprint
+with a signer who holds the chain. `status` never takes a first copy: without a
+chain it shows the API's view marked "not verified locally". Changing to
+`enforce` (and following an enforcing key set) asks you to type the key set
+name: Admiral cannot undo it.
+
+**Private key file** (admrl-core `orgcontrol.PrivateKey.MarshalFile`): canonical
+JSON `{"schema":"admiral.org-signer-key/v1","kid":...,"ed25519_seed":...,"ml_dsa_87_seed":...}`,
+both seeds 32 bytes in unpadded base64url.
+
+**Public signer file:** the signer exactly as a key set lists it,
+`{"kid": "alice", "keys": [{"alg": "Ed25519", "key": "<base64url>"}, {"alg": "ML-DSA-87", "key": "<base64url>"}]}`
+(unpadded base64url, the Ed25519 key first).
+
+**Proposal file** (what signers pass on; you can write your own signer for it).
+JSON, at most 4 MiB, unknown fields refused, `[]byte` fields in standard
+base64:
+
+| Field | |
+|---|---|
+| `schema` | `admiral.org-control-proposal/v1` |
+| `kind` | `key_set` or `delegation` |
+| `document` | the exact document bytes: an `admiral.org-control/v1` key set or an `admiral.org-delegation/v1` delegation (canonical JSON, admrl-core `api/orgcontrol`) |
+| `previous` | a one-element `orgcontrol.Chain` (core deterministic CBOR): for key set version n+1 version n, for a delegation the key set at its `set_version`; absent for version 1 |
+| `signatures` | `[{"alg", "kid", "sig"}]`: per signer an Ed25519 and an ML-DSA-87 signature over `"admiral-org-control/v1\n"` (key sets) or `"admiral-org-delegation/v1\n"` (delegations) followed by the document |
+
+`sign` refuses a proposal whose `previous` differs from the same version of its
+local chain, and says when it had no chain to check against.
 
 ## Development
 

@@ -42,6 +42,10 @@ const (
 const (
 	RoleBuild   = "build"
 	RoleWitness = "witness"
+	// RoleEnvelope is the envelope issuer entry, built in code from a
+	// verified certificate (api/envelope). ParseEntries refuses it, and
+	// Verify counts it only for PurposeEnvelope.
+	RoleEnvelope = "envelope"
 )
 
 // Bounds on untrusted input.
@@ -97,7 +101,7 @@ type Key struct {
 // Entry is one signer in a trust set.
 type Entry struct {
 	KeyID string    `json:"kid"`
-	Role  string    `json:"role,omitempty"` // RoleBuild (default when empty) or RoleWitness
+	Role  string    `json:"role,omitempty"` // RoleBuild (default when empty), RoleWitness or RoleEnvelope
 	Pub   Base64URL `json:"pub,omitempty"`  // Ed25519; kept so today's {kid,pub} files parse unchanged
 	Keys  []Key     `json:"keys,omitempty"` // every other algorithm
 }

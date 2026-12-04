@@ -37,6 +37,8 @@ type docAPI struct {
 	mu     sync.Mutex
 	reqs   []recorded
 	routes map[string]http.HandlerFunc
+	// fallback serves requests no route matches (nil: 404).
+	fallback http.HandlerFunc
 }
 
 func newDocAPI(t *testing.T) *docAPI {
@@ -46,6 +48,9 @@ func newDocAPI(t *testing.T) *docAPI {
 		d.mu.Lock()
 		d.reqs = append(d.reqs, recorded{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Clone(), string(b)})
 		h := d.routes[r.Method+" "+r.URL.Path]
+		if h == nil {
+			h = d.fallback
+		}
 		d.mu.Unlock()
 		r.Body = io.NopCloser(bytes.NewReader(b))
 		if h == nil {

@@ -222,6 +222,11 @@ type Push struct {
 	// with the number of devices it is nudging so a fleet-wide change does
 	// not arrive as one burst. Zero means pull at once.
 	PullJitterSeconds int `json:"pullJitterSeconds,omitempty" cbor:"6,keyasint,omitempty"`
+	// OrgControl is the CBOR of an orgcontrol.Chain: the organisation's key
+	// set versions the device lacks (customer-held control). The device takes
+	// it on its own signatures (orgcontrol.Advance), whatever the envelope
+	// state. A push may carry only this field. Old decoders ignore the key.
+	OrgControl []byte `json:"orgControl,omitempty" cbor:"7,keyasint,omitempty"`
 }
 
 // Ack is the device's immediate reply to a Push.
