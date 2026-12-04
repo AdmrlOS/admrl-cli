@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/qdynamicsco/admrl-core/sigverify"
 )
 
 // Message is the top-level envelope for all update protocol interactions.
@@ -28,6 +30,10 @@ type UpdateCheckRequest struct {
 type UpdateManifestResponse struct {
 	Available bool            `json:"available" cbor:"1,keyasint,omitzero"`
 	Manifest  *UpdateManifest `json:"manifest" cbor:"2,keyasint,omitempty"`
+	// CryptoPolicy is the control plane's signed crypto policy, sent only
+	// when one is configured; devices apply it through their policy store.
+	// Readers without the field ignore it.
+	CryptoPolicy *CryptoPolicyDelivery `json:"crypto_policy,omitempty" cbor:"3,keyasint,omitempty"`
 }
 
 type StateRequest struct {
@@ -59,6 +65,9 @@ type SystemHeader struct {
 	// accepts UpdateManifest.Migration. A backend never sends either to an
 	// agent that does not report it.
 	BoardAware bool `json:"board_aware,omitempty" cbor:"10,keyasint,omitempty"`
+	// ReleaseAware: the agent verifies UpdateOperation.Releases. A backend
+	// never sends Releases to an agent that does not report it.
+	ReleaseAware bool `json:"release_aware,omitempty" cbor:"11,keyasint,omitempty"`
 }
 
 type SystemState struct {
@@ -113,6 +122,12 @@ type UpdateFile struct {
 
 // FileKindAuthenticode is UpdateFile.Kind for an org Authenticode signature.
 const FileKindAuthenticode = "authenticode"
+
+// ComponentMCUFirmware is UpdateOperation.Component for a microcontroller
+// agent's signed MCUboot application image (URL/SHA256/Version). The device
+// writes it into the inactive slot, test-boots it and confirms it only after
+// it reconnects; MCUboot verifies the image signature itself.
+const ComponentMCUFirmware = "mcu-firmware"
 
 // FileDelta is a zstd --patch-from patch from BaseSHA256 to the enclosing
 // UpdateFile's SHA256. Signature is a DER CMS signature over
@@ -171,6 +186,10 @@ type UpdateOperation struct {
 	Board              *BoardArtifact      `json:"board,omitempty" cbor:"12,keyasint,omitempty"`
 	BoardDispatch      *BoardDispatch      `json:"board_dispatch,omitempty" cbor:"13,keyasint,omitempty"`
 	HistoricalOriginal *HistoricalOriginal `json:"historical_original,omitempty" cbor:"14,keyasint,omitempty"`
+
+	// Releases are the signed manifests that cover this operation's content.
+	// An agent that knows the field refuses content no verified manifest lists.
+	Releases []SignedRelease `json:"releases,omitempty" cbor:"15,keyasint,omitempty"`
 }
 
 // BoardFile is the fixed slot path of the board-supplied device tree.
@@ -208,6 +227,8 @@ type BoardArtifact struct {
 	// signed statement (BoardDevStatement), so an agent that does not know
 	// the field computes a different statement and refuses the artifact.
 	Dev *BoardDev `json:"dev,omitempty" cbor:"13,keyasint,omitempty" bson:"dev,omitempty"`
+	// Signatures is the algorithm-tagged list over Statement() (sigverify).
+	Signatures []sigverify.Sig `json:"signatures,omitempty" cbor:"14,keyasint,omitempty" bson:"signatures,omitempty"`
 }
 
 // BoardDev restricts a dev board artifact to named devices and a window.
@@ -307,6 +328,8 @@ type MigrationGrant struct {
 	Expires    int64  `json:"expires" cbor:"5,keyasint"`
 	KeyID      string `json:"key_id" cbor:"6,keyasint"`
 	Signature  []byte `json:"signature" cbor:"7,keyasint"`
+	// Signatures is the algorithm-tagged list over Statement() (sigverify).
+	Signatures []sigverify.Sig `json:"signatures,omitempty" cbor:"8,keyasint,omitempty"`
 }
 
 // MigrationStatement is the exact byte string a MigrationGrant signature covers.

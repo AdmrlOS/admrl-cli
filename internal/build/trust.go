@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/qdynamicsco/admrl-core/api/mediaindex"
+	"github.com/qdynamicsco/admrl-core/sigverify"
 )
 
 // Release keys (PUBLIC Ed25519 keys) that sign the slot (system) and agent
@@ -110,13 +112,35 @@ func (e *TrustError) Error() string { return "media index: " + e.Msg }
 
 func untrusted(format string, a ...any) error { return &TrustError{Msg: fmt.Sprintf(format, a...)} }
 
-// verifySigned checks s's signature against keys and returns the manifest.
+// releaseSigs is the common rule of the signature formats contract: the
+// tagged list, plus the legacy Ed25519 signature when the list holds none of
+// the object's own key.
+func releaseSigs(s mediaindex.Signed) []sigverify.Sig {
+	for _, g := range s.Signatures {
+		if g.Alg == sigverify.AlgEd25519 && g.KeyID == s.KeyID {
+			return s.Signatures
+		}
+	}
+	if len(s.Signature) == 0 {
+		return s.Signatures
+	}
+	sigs := append([]sigverify.Sig(nil), s.Signatures...)
+	return append(sigs, sigverify.Sig{Alg: sigverify.AlgEd25519, KeyID: s.KeyID, Sig: s.Signature})
+}
+
+// verifySigned checks s's signatures against keys (sigverify, purpose
+// release) and returns the manifest. The manifest's own key must be among
+// the signers that verify.
 func verifySigned(what string, s mediaindex.Signed, keys map[string]ed25519.PublicKey) (*releaseManifest, error) {
-	key, ok := keys[s.KeyID]
-	if !ok {
+	if _, ok := keys[s.KeyID]; !ok {
 		return nil, untrusted("the %s release is signed with key %q, which this admrl does not trust", what, s.KeyID)
 	}
-	if len(s.Signature) != ed25519.SignatureSize || !ed25519.Verify(key, s.Manifest, s.Signature) {
+	trust := make([]sigverify.Entry, 0, len(keys))
+	for kid, k := range keys {
+		trust = append(trust, sigverify.Entry{KeyID: kid, Pub: sigverify.Base64URL(k)})
+	}
+	res, err := sigverify.Verify(trust, nil, sigverify.PurposeRelease, s.Manifest, releaseSigs(s))
+	if err != nil || !slices.ContainsFunc(res.Signers, func(g sigverify.Signer) bool { return g.KeyID == s.KeyID }) {
 		return nil, untrusted("the %s release manifest signature does not verify (key %s)", what, s.KeyID)
 	}
 	var m releaseManifest

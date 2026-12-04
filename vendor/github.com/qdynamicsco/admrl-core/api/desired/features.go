@@ -21,6 +21,7 @@ const (
 	FeatureLabels             = "labels"              // Labels
 	FeatureRestartMax         = "restart.max"         // RestartMaxAttempts
 	FeatureSecurityPrivileged = "security.privileged" // Privileged
+	FeatureSSHSupportKeys     = "ssh.supportkeys"     // SSHAccess.SupportKeys (not a service feature)
 	FeatureSecurityCaps       = "security.caps"       // CapAdd, CapDrop
 	FeatureDevices            = "devices"             // Devices
 	FeatureLimitsUlimits      = "limits.ulimits"      // Ulimits
@@ -51,7 +52,7 @@ func KnownFeatures() []string {
 		FeatureInit, FeatureLabels, FeatureLimitsCPU, FeatureLimitsMemLow, FeatureLimitsPids,
 		FeatureLimitsShm, FeatureLimitsSysctls, FeatureLimitsUlimits, FeatureNetDNS, FeatureNetNames,
 		FeatureProcessArgs, FeatureProcessUser, FeatureRestartMax, FeatureSecurityCaps,
-		FeatureSecurityPrivileged, FeatureStop, FeatureSystemd,
+		FeatureSecurityPrivileged, FeatureSSHSupportKeys, FeatureStop, FeatureSystemd,
 	}
 }
 

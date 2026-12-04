@@ -15,6 +15,8 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+
+	"github.com/qdynamicsco/admrl-core/sigverify"
 )
 
 type BoardDispatchBlob struct {
@@ -37,6 +39,8 @@ type BoardDispatchTuple struct {
 	SelectorSignature  BoardDispatchBlob `json:"selector_signature" bson:"selector_signature" cbor:"12,keyasint"`
 	KeyID              string            `json:"key_id" bson:"key_id" cbor:"13,keyasint"`
 	Signature          []byte            `json:"signature" bson:"signature" cbor:"14,keyasint"`
+	// Signatures is the algorithm-tagged list over Statement() (sigverify).
+	Signatures []sigverify.Sig `json:"signatures,omitempty" bson:"signatures,omitempty" cbor:"15,keyasint,omitempty"`
 }
 type BoardDispatch struct {
 	A BoardDispatchTuple `json:"a" bson:"a" cbor:"1,keyasint"`
@@ -44,25 +48,33 @@ type BoardDispatch struct {
 }
 
 // Check exact spelling, duplicates and required keys before encoding/json can
-// merge duplicate objects or match case-insensitive field aliases.
+// merge duplicate objects or match case-insensitive field aliases. A key
+// ending in "?" is optional.
 func exactBoardObject(data []byte, nullable string, keys ...string) (map[string]json.RawMessage, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	tok, err := d.Token()
 	if err != nil || tok != json.Delim('{') {
 		return nil, errors.New("expected board JSON object")
 	}
-	allowed := map[string]bool{}
+	required := map[string]bool{} // allowed key -> required
+	nreq := 0
 	for _, k := range keys {
-		allowed[k] = true
+		name, optional := strings.CutSuffix(k, "?")
+		required[name] = !optional
+		if !optional {
+			nreq++
+		}
 	}
 	out := map[string]json.RawMessage{}
+	present := 0
 	for d.More() {
 		t, err := d.Token()
 		if err != nil {
 			return nil, err
 		}
 		k, ok := t.(string)
-		if !ok || !allowed[k] || out[k] != nil {
+		req, known := required[k]
+		if !ok || !known || out[k] != nil {
 			return nil, errors.New("unknown or duplicate board JSON field")
 		}
 		var raw json.RawMessage
@@ -73,6 +85,9 @@ func exactBoardObject(data []byte, nullable string, keys ...string) (map[string]
 			return nil, errors.New("null board JSON field")
 		}
 		out[k] = raw
+		if req {
+			present++
+		}
 	}
 	if _, err := d.Token(); err != nil {
 		return nil, err
@@ -80,7 +95,7 @@ func exactBoardObject(data []byte, nullable string, keys ...string) (map[string]
 	if _, err := d.Token(); err != io.EOF {
 		return nil, errors.New("trailing board JSON")
 	}
-	if len(out) != len(keys) {
+	if present != nreq {
 		return nil, errors.New("missing board JSON field")
 	}
 	return out, nil
@@ -93,7 +108,7 @@ func (b *BoardDispatch) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(b))
 }
 func (b *BoardDispatchTuple) UnmarshalJSON(data []byte) error {
-	fields, err := exactBoardObject(data, "signature", "board_id", "revision", "base_target", "base_version", "base_release", "relative_dtb_path", "dtb_sha256", "dtb_size", "dtb_signature_sha256", "dtb_signature_size", "selector", "selector_signature", "key_id", "signature")
+	fields, err := exactBoardObject(data, "signature", "board_id", "revision", "base_target", "base_version", "base_release", "relative_dtb_path", "dtb_sha256", "dtb_size", "dtb_signature_sha256", "dtb_signature_size", "selector", "selector_signature", "key_id", "signature", "signatures?")
 	if err != nil {
 		return err
 	}
@@ -220,5 +235,6 @@ func (t *BoardDispatchTuple) Clone() *BoardDispatchTuple {
 	}
 	c := *t
 	c.Signature = append([]byte(nil), t.Signature...)
+	c.Signatures = cloneSigs(t.Signatures)
 	return &c
 }

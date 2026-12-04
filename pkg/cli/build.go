@@ -235,6 +235,13 @@ func publicGet(ctx context.Context, c *api.Client, path string, q url.Values, ou
 	return nil
 }
 
+// indexQuery asks the media index for board and format with the tagged
+// signature lists on the board artifact; an older backend ignores the
+// parameter and answers without them.
+func indexQuery(board, format string) url.Values {
+	return url.Values{"board": {board}, "format": {format}, "tagged_signatures": {"1"}}
+}
+
 func hostOnly(base string) string {
 	if u, err := url.Parse(base); err == nil && u.Host != "" {
 		return u.Host
@@ -510,7 +517,7 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	}
 
 	var idx mediaindex.Index
-	if err := publicGet(ctx, c, mediaindex.PathIndex, url.Values{"board": {board.ID}, "format": {format}}, &idx); err != nil {
+	if err := publicGet(ctx, c, mediaindex.PathIndex, indexQuery(board.ID, format), &idx); err != nil {
 		return err
 	}
 	if err := build.VerifyIndex(&idx, board.ID, format, d.keys(base), d.now()); err != nil {

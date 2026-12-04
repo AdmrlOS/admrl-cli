@@ -169,11 +169,16 @@ func (b *buildBoard) upload(ctx context.Context, cfg *build.Config, src *build.D
 	return &r, nil
 }
 
-// get fetches revision n (the artifact for baseVersion when ready).
-func (b *buildBoard) get(ctx context.Context, n uint32, baseVersion string) (*localmode.Revision, error) {
-	var q url.Values
+// get fetches revision n (the artifact for baseVersion when ready). tagged
+// asks for the artifact's tagged signature lists; an older backend ignores
+// it and answers without them.
+func (b *buildBoard) get(ctx context.Context, n uint32, baseVersion string, tagged bool) (*localmode.Revision, error) {
+	q := url.Values{}
 	if baseVersion != "" {
-		q = url.Values{"base_version": {baseVersion}}
+		q.Set("base_version", baseVersion)
+	}
+	if tagged {
+		q.Set("tagged_signatures", "1")
 	}
 	resp, err := signedDo(ctx, b.c, b.key, false, http.MethodGet, b.path(n, ""), q, nil)
 	if err != nil {
@@ -188,11 +193,11 @@ func (b *buildBoard) get(ctx context.Context, n uint32, baseVersion string) (*lo
 
 // wait polls revision n until it is ready or failed. A failed revision is
 // an error that lists the failing checks.
-func (b *buildBoard) wait(ctx context.Context, n uint32, baseVersion string) (*localmode.Revision, error) {
+func (b *buildBoard) wait(ctx context.Context, n uint32, baseVersion string, tagged bool) (*localmode.Revision, error) {
 	fmt.Fprintf(b.e.stderr, "validating and signing board revision %d...\n", n)
 	deadline := time.Now().Add(revisionTimeout)
 	for {
-		r, err := b.get(ctx, n, baseVersion)
+		r, err := b.get(ctx, n, baseVersion, tagged)
 		if err != nil {
 			return nil, err
 		}

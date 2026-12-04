@@ -643,18 +643,24 @@ const (
 	ConditionUnknown = "Unknown"
 
 	// Device-reported.
-	ConditionConverged       = "Converged"     // applied bundle == last accepted bundle
-	ConditionWorkloadReady   = "WorkloadReady" // container RUNNING and not crashing
-	ConditionStorageOK       = "StorageOK"     // every Filesystem Level == ok and mount modes as expected
-	ConditionTimeSynced      = "TimeSynced"
-	ConditionUpdateTrial     = "UpdateTrial"  // True while a trial is pending
-	ConditionDegradedLink    = "DegradedLink" // True while on wss fallback or instability > 0
-	ConditionDiagnostics     = "DiagnosticsMode"
-	ConditionLocalOverride   = "LocalOverride"   // True while a LocalOverride is in effect
-	ConditionDevSession      = "DevSession"      // True while a developer session holds the device
-	ConditionServicesHealthy = "ServicesHealthy" // no supervised service is flapping, unstable, restarting or unsupervised
-	ConditionIntegrityOK     = "IntegrityOK"     // last scrub of every target passed (Unknown before the first pass)
-	ConditionCertsValid      = "CertsValid"      // no reported certificate is expired or about to expire
+	ConditionConverged = "Converged" // applied bundle == last accepted bundle
+	// ConditionControlTLSUnverified is True while the device's connection to
+	// the control plane is not TLS-verified (ignore_tls with a certificate
+	// that does not chain to the pinned roots), or while it refused or kept
+	// back data for that reason. Reasons: VerificationSkipped,
+	// VerificationRefused, AccessKeysKept. Absent otherwise.
+	ConditionControlTLSUnverified = "ControlTLSUnverified"
+	ConditionWorkloadReady        = "WorkloadReady" // container RUNNING and not crashing
+	ConditionStorageOK            = "StorageOK"     // every Filesystem Level == ok and mount modes as expected
+	ConditionTimeSynced           = "TimeSynced"
+	ConditionUpdateTrial          = "UpdateTrial"  // True while a trial is pending
+	ConditionDegradedLink         = "DegradedLink" // True while on wss fallback or instability > 0
+	ConditionDiagnostics          = "DiagnosticsMode"
+	ConditionLocalOverride        = "LocalOverride"   // True while a LocalOverride is in effect
+	ConditionDevSession           = "DevSession"      // True while a developer session holds the device
+	ConditionServicesHealthy      = "ServicesHealthy" // no supervised service is flapping, unstable, restarting or unsupervised
+	ConditionIntegrityOK          = "IntegrityOK"     // last scrub of every target passed (Unknown before the first pass)
+	ConditionCertsValid           = "CertsValid"      // no reported certificate is expired or about to expire
 
 	// Backend-added.
 	ConditionOnline = "Online"
@@ -683,6 +689,7 @@ const (
 	BootReasonFactoryReset      = "factory_reset"   // wipe or unpair
 	BootReasonAgentFatal        = "agent_fatal"     // logger.Fatal crash dump
 	BootReasonUnclean           = "unclean"         // nothing recorded: power loss or kernel panic
+	BootReasonKexec             = "kexec"           // nothing recorded, but this kernel was started by kexec_file_load
 	BootReasonRollback          = "rollback"        // slot rollback by the bootloader
 	BootReasonManualRollback    = "manual_rollback" // operator-requested slot rollback
 )
@@ -750,4 +757,14 @@ type Heartbeat struct {
 	// so the backend can see drift without a pull and nudge only devices
 	// that are behind.
 	DesiredRevision string `json:"desired_rev,omitempty"`
+	// NextCheckInSeconds is the longest this device may go without a heartbeat
+	// while healthy: a device that loses its uplink by design (phone relay out
+	// of range, scheduled Wi-Fi window over) is back within this. The backend
+	// shows it asleep, not offline, until then. Zero (every always-connected
+	// agent) means no promise.
+	NextCheckInSeconds int `json:"next_checkin_s,omitempty"`
+	// Link is the uplink carrying this session: "wifi", "ethernet",
+	// "cellular" or "ble-relay" (Noise tunnels through the owner's phone).
+	// Empty: not reported.
+	Link string `json:"link,omitempty"`
 }

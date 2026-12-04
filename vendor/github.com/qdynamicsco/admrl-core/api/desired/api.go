@@ -136,6 +136,12 @@ type SSHAccess struct {
 	// Support enables the platform support key in addition to Keys.
 	Support bool     `json:"support" cbor:"2,keyasint,omitempty"`
 	Keys    []string `json:"keys" cbor:"3,keyasint,omitempty"`
+	// SupportKeys, when not empty and Support is true, is the platform
+	// support key set and replaces the keys compiled into the agent. Each
+	// entry is one authorized_keys public key line without options; at most
+	// 32. Absent or empty: the agent uses its compiled keys. Sent only to an
+	// agent that advertises FeatureSSHSupportKeys.
+	SupportKeys []string `json:"supportKeys,omitempty" cbor:"4,keyasint,omitempty"`
 }
 
 // USBPolicy is the device's USB allow policy. It replaces the separate

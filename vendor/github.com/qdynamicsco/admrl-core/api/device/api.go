@@ -69,6 +69,37 @@ type Specification struct {
 	DeviceTree *DeviceTree `json:"deviceTree,omitempty" cbor:"20,keyasint,omitempty"`
 	// Board is the provisioned or assigned board (nil when unassigned).
 	Board *BoardAssignment `json:"board,omitempty" cbor:"21,keyasint,omitempty"`
+	// MCU is set only by microcontroller agents (admiral-esp32). Nil means a
+	// Linux host. The backend and dashboard key every MCU-specific path on it.
+	MCU *MCUInfo `json:"mcu,omitempty" cbor:"22,keyasint,omitempty"`
+}
+
+// DeviceClassMCU is the device class string for microcontroller agents.
+const DeviceClassMCU = "mcu"
+
+// MCUInfo describes a microcontroller agent: what it runs workloads with and
+// which peripheral buses a workload may be granted.
+type MCUInfo struct {
+	// SoC is the chip (esp32s3, esp32c3, esp32c2).
+	SoC string `json:"soc" cbor:"1,keyasint,omitempty"`
+	// AOTTarget is the wamrc target contract a workload module must be built
+	// for ("soc=esp32s3 arch=xtensa cpu=esp32s3 abi=1"). The backend compiles
+	// and signs modules for exactly this string.
+	AOTTarget string `json:"aotTarget,omitempty" cbor:"2,keyasint,omitempty"`
+	// FirmwareVersion is the running MCUboot image version (major.minor.rev+build).
+	FirmwareVersion string `json:"firmwareVersion,omitempty" cbor:"3,keyasint,omitempty"`
+	// ModuleSlotBytes is the largest module the device can install.
+	ModuleSlotBytes uint32 `json:"moduleSlotBytes,omitempty" cbor:"4,keyasint,omitempty"`
+	// Buses are the peripherals the board exposes to workloads.
+	Buses []MCUBus `json:"buses,omitempty" cbor:"5,keyasint,omitempty"`
+	// BLE is true when the agent runs the Bluetooth provisioning service.
+	BLE bool `json:"ble,omitempty" cbor:"6,keyasint,omitempty"`
+}
+
+// MCUBus is one peripheral a workload can be granted (devicetree alias).
+type MCUBus struct {
+	Name string `json:"name" cbor:"1,keyasint"`           // i2c0, spi2, gpio0, adc0, uart1
+	Kind string `json:"kind" cbor:"2,keyasint,omitempty"` // i2c | spi | gpio | adc | uart
 }
 
 // DeviceTree identifies the device tree the kernel booted with. Nil on non-DT systems (x86) and on agents that predate it.

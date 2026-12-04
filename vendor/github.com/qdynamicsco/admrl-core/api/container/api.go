@@ -1,6 +1,7 @@
 package container
 
 import (
+	"strconv"
 	"time"
 )
 
@@ -219,6 +220,37 @@ type Configuration struct {
 	// EdgeWire exposes named services on workload namespace loopback only.
 	// Never resolve these against the host namespace, even for host-network workloads.
 	EdgeWire *EdgeWireConfiguration `json:"edgewire,omitempty" cbor:"19,keyasint,omitempty,omitzero"`
+
+	// Module is the WebAssembly workload for microcontroller agents. When set,
+	// Image is informational only (the module's source reference). Linux
+	// agents never receive it.
+	Module *WasmModule `json:"module,omitempty" cbor:"20,keyasint,omitempty,omitzero"`
+}
+
+// WasmModule is a backend-compiled, signed AOT module for one MCU target.
+//
+// Signature is Ed25519 over WasmModuleStatement(...) with a key from the
+// device's access_keys trust set (the same issuer that signs BLE access
+// tokens); the device verifies it before the module is committed. AOT is
+// native code: an unsigned or mis-signed module is never run.
+type WasmModule struct {
+	URL       string `json:"url" cbor:"1,keyasint"`
+	SHA256    string `json:"sha256" cbor:"2,keyasint"` // lowercase hex of the .aot bytes
+	Size      uint32 `json:"size" cbor:"3,keyasint"`
+	AOTTarget string `json:"aotTarget" cbor:"4,keyasint"` // must equal device.MCUInfo.AOTTarget
+	KeyID     string `json:"kid" cbor:"5,keyasint"`
+	Signature []byte `json:"sig" cbor:"6,keyasint"`
+	// Grants are the peripherals the module may open (by MCUBus.Name), with
+	// optional limits: "i2c0" (any address), "i2c0:0x40-0x4f", "gpio0:4,5".
+	Grants []string `json:"grants,omitempty" cbor:"7,keyasint,omitempty"`
+	// Restart: "always" (default), "on-failure", "never".
+	Restart string `json:"restart,omitempty" cbor:"8,keyasint,omitempty"`
+}
+
+// WasmModuleStatement is the exact byte string a WasmModule signature covers.
+func WasmModuleStatement(sha256Hex, aotTarget string, size uint32) []byte {
+	return []byte("admiral-wasm-module/v1\nsha256=" + sha256Hex + "\ntarget=" + aotTarget +
+		"\nsize=" + strconv.FormatUint(uint64(size), 10) + "\n")
 }
 
 // EdgeWireConfiguration is replaced with the workload configuration; nil/empty revokes all services.

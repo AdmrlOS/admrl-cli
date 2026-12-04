@@ -29,6 +29,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/qdynamicsco/admrl-core/sigverify"
 )
 
 // Paths of the public routes, relative to the API root (…/v1).
@@ -56,6 +58,8 @@ type Signed struct {
 	KeyID     string `json:"key_id"`
 	Manifest  []byte `json:"manifest"`  // base64 in JSON
 	Signature []byte `json:"signature"` // base64 in JSON, 64 bytes
+	// Signatures is the algorithm-tagged list over Manifest (sigverify).
+	Signatures []sigverify.Sig `json:"signatures,omitempty"`
 }
 
 // Artifact is a downloadable file.

@@ -35,7 +35,7 @@ var (
 // artifact (the reference the validator compares against).
 func (e *Env) boardIndex(ctx context.Context, f *buildFlags, d buildDeps, c *api.Client, board string) (*mediaindex.Index, error) {
 	var idx mediaindex.Index
-	if err := publicGet(ctx, c, mediaindex.PathIndex, url.Values{"board": {board}, "format": {mediaindex.FormatIMG}}, &idx); err != nil {
+	if err := publicGet(ctx, c, mediaindex.PathIndex, indexQuery(board, mediaindex.FormatIMG), &idx); err != nil {
 		return nil, err
 	}
 	if err := build.VerifyIndex(&idx, board, mediaindex.FormatIMG, d.keys(f.buildAPI()), d.now()); err != nil {
@@ -227,7 +227,9 @@ func (e *Env) boardTry(cmd *cobra.Command, f *boardFlags, arg string) error {
 	if err != nil {
 		return err
 	}
-	rev, err = b.wait(ctx, rev.Revision, base)
+	// The artifact goes to the device as is, and agents that predate the
+	// tagged lists refuse them in the dispatch tuple: ask without them.
+	rev, err = b.wait(ctx, rev.Revision, base, false)
 	if err != nil {
 		return err
 	}
@@ -496,7 +498,7 @@ func (e *Env) boardPromote(cmd *cobra.Command, f *boardFlags, rev string) error 
 	if json.Unmarshal(resp.Body, &r) != nil || r.Revision == 0 {
 		return errors.New("promote the revision: the answer is not readable")
 	}
-	if _, err := b.wait(ctx, r.Revision, ""); err != nil {
+	if _, err := b.wait(ctx, r.Revision, "", true); err != nil {
 		return err
 	}
 	// The next 'admrl build' puts this revision on media; remember it.

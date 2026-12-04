@@ -128,7 +128,7 @@ func (e *Env) ownBoardArtifact(ctx context.Context, c *api.Client, cfg *build.Co
 			return nil, err
 		}
 	}
-	r, err := b.wait(ctx, rec.Revision, baseVersion)
+	r, err := b.wait(ctx, rec.Revision, baseVersion, true)
 	if err != nil {
 		// A failed source must be uploaded again after the fix, even if the
 		// edit restores an earlier hash.

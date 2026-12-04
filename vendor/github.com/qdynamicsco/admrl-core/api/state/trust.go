@@ -18,6 +18,16 @@ type Trust struct {
 	TrustStoreETag    string `json:"trustStoreEtag,omitempty" cbor:"3,keyasint,omitempty"`
 	// EdgeWireTrust lists the EdgeWire trust keys held, by identifier.
 	EdgeWireTrust []TrustKey `json:"edgewireTrust,omitempty" cbor:"4,keyasint,omitempty"`
+	// CryptoPolicy is the stored signed crypto policy in force; nil when the
+	// device runs on the compiled default.
+	CryptoPolicy *CryptoPolicy `json:"cryptoPolicy,omitempty" cbor:"5,keyasint,omitempty"`
+}
+
+// CryptoPolicy summarises the crypto policy in force (sigverify.Policy).
+type CryptoPolicy struct {
+	Sequence    uint64   `json:"sequence" cbor:"1,keyasint"`
+	RevokedAlgs []string `json:"revokedAlgs,omitempty" cbor:"2,keyasint,omitempty"`
+	RevokedKids []string `json:"revokedKids,omitempty" cbor:"3,keyasint,omitempty"`
 }
 
 // TrustKey identifies one trusted key without carrying it.

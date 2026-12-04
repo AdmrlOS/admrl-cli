@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/qdynamicsco/admrl-core/sigverify"
 )
 
 // HistoricalOriginal transports an independently signed complete admission.
@@ -29,6 +31,8 @@ type HistoricalOriginal struct {
 	Compatible         string             `json:"compatible" bson:"compatible" cbor:"12,keyasint"`
 	AdmissionKeyID     string             `json:"admission_key_id" bson:"admission_key_id" cbor:"13,keyasint"`
 	AdmissionSignature []byte             `json:"admission_signature" bson:"admission_signature" cbor:"14,keyasint"`
+	// Signatures is the algorithm-tagged list over AdmissionStatement() (sigverify).
+	Signatures []sigverify.Sig `json:"signatures,omitempty" bson:"signatures,omitempty" cbor:"15,keyasint,omitempty"`
 }
 
 func HistoricalCatalogID(d *BoardDispatchTuple) string {
@@ -110,6 +114,7 @@ func (h *HistoricalOriginal) Clone() *HistoricalOriginal {
 	c := *h
 	c.Dispatch = *h.Dispatch.Clone()
 	c.AdmissionSignature = append([]byte(nil), h.AdmissionSignature...)
+	c.Signatures = cloneSigs(h.Signatures)
 	return &c
 }
 func (h *HistoricalOriginal) Blobs() []BoardDispatchBlob {
@@ -123,9 +128,13 @@ func (h *HistoricalOriginal) ArtifactURLs() []string {
 	return out
 }
 
+// MaxHistoricalOriginalJSON bounds the JSON of one HistoricalOriginal: room
+// for tagged triples on both the admission and its dispatch tuple.
+const MaxHistoricalOriginalJSON = 96 << 10
+
 // Strict decode bounds the envelope and rejects unknown/duplicate/missing fields.
 func (h *HistoricalOriginal) UnmarshalJSON(data []byte) error {
-	if len(data) > 32768 {
+	if len(data) > MaxHistoricalOriginalJSON {
 		return errors.New("historical envelope too large")
 	}
 	type plain HistoricalOriginal
@@ -134,7 +143,14 @@ func (h *HistoricalOriginal) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	allowed := []string{"catalog_id", "schema", "dispatch", "dtb_signature", "archive_path", "archive", "archive_signature", "selector_path", "evidence_sha256", "evidence", "evidence_signature", "compatible", "admission_key_id", "admission_signature"}
-	if len(raw) != len(allowed) {
+	optional := 0
+	if v, ok := raw["signatures"]; ok {
+		if string(v) == "null" {
+			return errors.New("historical envelope null signatures")
+		}
+		optional = 1
+	}
+	if len(raw) != len(allowed)+optional {
 		return errors.New("historical envelope fields")
 	}
 	for _, k := range allowed {

@@ -79,6 +79,17 @@ type DevicePolicy struct {
 	RegistryProxy *RegistryProxyPolicy `json:"registryProxy,omitempty" yaml:"registryProxy,omitempty" cbor:"5,keyasint,omitempty"`
 	// EdgeWire: the device EdgeWire listener's admission limits.
 	EdgeWire *EdgeWirePolicy `json:"edgewire,omitempty" yaml:"edgewire,omitempty" cbor:"6,keyasint,omitempty"`
+	// Network holds transport security settings.
+	Network *NetworkPolicy `json:"network,omitempty" yaml:"network,omitempty" cbor:"7,keyasint,omitempty"`
+}
+
+// NetworkPolicy holds transport security settings.
+type NetworkPolicy struct {
+	// IgnoreTLSProxyOnly narrows the operator's ignore_tls network setting to
+	// the TLS handshake with the https proxy itself: every other host, the
+	// control plane included, is verified as if ignore_tls were unset.
+	// Default false: ignore_tls skips verification for every host, as before.
+	IgnoreTLSProxyOnly *bool `json:"ignoreTLSProxyOnly,omitempty" yaml:"ignoreTLSProxyOnly,omitempty" cbor:"1,keyasint,omitempty"`
 }
 
 // EdgeWirePolicy: EdgeWire listener admission limits.
@@ -454,7 +465,8 @@ func (p *DevicePolicy) IsZero() bool {
 		(p.Telemetry == nil || *p.Telemetry == TelemetryPolicy{}) &&
 		(p.Maintenance == nil || p.Maintenance.isZero()) &&
 		(p.RegistryProxy == nil || p.RegistryProxy.Mode == "") &&
-		(p.EdgeWire == nil || *p.EdgeWire == EdgeWirePolicy{})
+		(p.EdgeWire == nil || *p.EdgeWire == EdgeWirePolicy{}) &&
+		(p.Network == nil || p.Network.IgnoreTLSProxyOnly == nil)
 }
 
 func (c *ConnectivityPolicy) isZero() bool {
@@ -571,6 +583,10 @@ func Resolve(layers ...*DevicePolicy) *DevicePolicy {
 			pickI(&o.MaxStdio, w.MaxStdio)
 			pickD(&o.AcceptTimeout, w.AcceptTimeout)
 		}
+		if n := l.Network; n != nil && n.IgnoreTLSProxyOnly != nil {
+			v := *n.IgnoreTLSProxyOnly
+			out.Network = &NetworkPolicy{IgnoreTLSProxyOnly: &v}
+		}
 	}
 	// Drop empty blocks so the wire form only carries what was set.
 	if *out.Health == (HealthPolicy{}) {
@@ -635,6 +651,9 @@ type Effective struct {
 
 	// RegistryProxyMode is the registry proxy mode in force (auto when unset).
 	RegistryProxyMode RegistryProxyMode
+
+	// IgnoreTLSProxyOnly: see NetworkPolicy. False when unset.
+	IgnoreTLSProxyOnly bool
 
 	// Clamped lists the paths whose requested value was out of range or
 	// malformed and was replaced (bad list entries are dropped).
@@ -794,6 +813,7 @@ func EffectiveOf(p *DevicePolicy) Effective {
 	e.UpdatePollDebounce = e.dur(m.UpdatePollDebounce, LimitUpdatePollDebounce)
 	e.UpdateOpenJitter = e.dur(m.UpdateOpenJitter, LimitUpdateOpenJitter)
 
+	e.IgnoreTLSProxyOnly = p != nil && p.Network != nil && p.Network.IgnoreTLSProxyOnly != nil && *p.Network.IgnoreTLSProxyOnly
 	e.EdgeWireMaxSessions = e.num(w.MaxSessions, LimitEdgeWireMaxSessions)
 	e.EdgeWireRescueSlots = e.num(w.RescueSlots, LimitEdgeWireRescueSlots)
 	if e.EdgeWireRescueSlots >= e.EdgeWireMaxSessions {
@@ -881,6 +901,7 @@ func (e Effective) Policy() *DevicePolicy {
 			MaxStdio:      i(e.EdgeWireMaxStdio),
 			AcceptTimeout: DurationOf(e.EdgeWireAcceptTimeout),
 		},
+		Network: &NetworkPolicy{IgnoreTLSProxyOnly: &e.IgnoreTLSProxyOnly},
 	}
 }
 

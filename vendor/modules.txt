@@ -224,8 +224,8 @@ github.com/pion/turn/v5/internal/server
 # github.com/pkg/xattr v0.4.12
 ## explicit; go 1.14
 github.com/pkg/xattr
-# github.com/qdynamicsco/admrl-core v0.1.10
-## explicit; go 1.24.6
+# github.com/qdynamicsco/admrl-core v0.1.12
+## explicit; go 1.27.3
 github.com/qdynamicsco/admrl-core/api/container
 github.com/qdynamicsco/admrl-core/api/desired
 github.com/qdynamicsco/admrl-core/api/device
@@ -237,6 +237,8 @@ github.com/qdynamicsco/admrl-core/api/services
 github.com/qdynamicsco/admrl-core/api/standalone
 github.com/qdynamicsco/admrl-core/api/state
 github.com/qdynamicsco/admrl-core/api/updates
+github.com/qdynamicsco/admrl-core/sigverify
+github.com/qdynamicsco/admrl-core/sigverify/slhdsa
 # github.com/qdynamicsco/admrl-core/compose v0.1.4
 ## explicit; go 1.24.6
 github.com/qdynamicsco/admrl-core/compose

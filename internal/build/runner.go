@@ -21,9 +21,10 @@ import (
 // release. It must be `ghcr.io/admrlos/shipwright@sha256:<digest>` in a
 // release; ADMRL_BUILD_IMAGE replaces it for development.
 //
-// Currently Shipwright commit eec85e0 (CI run 45121382461, branch
-// feat-loop-free); the tag before the digest is only a label.
-const ToolsImage = "ghcr.io/admrlos/shipwright:feat-loop-free-eec85e0@sha256:c6916e62359ebc4218d0ee07c7a8199130b58243709307353153b022ddcbe383"
+// Currently Shipwright commit 0ea4a62 (CI run 47279613027, branch staging),
+// the first that reads board artifacts with tagged signature lists; the tag
+// before the digest is only a label.
+const ToolsImage = "ghcr.io/admrlos/shipwright:staging-0ea4a62@sha256:be169253e2d6056456799ab6002c61b7fd421a25c6f077db361a2fd49bbd71e4"
 
 // ImageEnv overrides ToolsImage (development only; not in help).
 const ImageEnv = "ADMRL_BUILD_IMAGE"
