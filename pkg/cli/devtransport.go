@@ -80,11 +80,11 @@ func (t *devTransport) open(ctx context.Context) error {
 			return err
 		}
 		t.lastAuth = api.IsStatus(err, 401) || api.IsStatus(err, 403)
+		if errors.Is(err, errClientUpgrade) {
+			return &devsync.FatalError{Err: err} // ends the redial loop
+		}
 		var apiErr *api.Error
 		if errors.As(err, &apiErr) && apiErr.Status != 401 {
-			if apiErr.Code == codeClientUpgrade {
-				return &devsync.FatalError{Err: errClientUpgrade} // ends the redial loop
-			}
 			return errors.New(apiErr.Message)
 		}
 		return e.signedOut(err)

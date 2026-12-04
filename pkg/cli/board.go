@@ -38,7 +38,7 @@ func (e *Env) boardIndex(ctx context.Context, f *buildFlags, d buildDeps, c *api
 	if err := publicGet(ctx, c, mediaindex.PathIndex, indexQuery(board, mediaindex.FormatIMG), &idx); err != nil {
 		return nil, err
 	}
-	if err := build.VerifyIndex(&idx, board, mediaindex.FormatIMG, d.keys(f.buildAPI()), d.now()); err != nil {
+	if err := build.VerifyIndex(&idx, board, mediaindex.FormatIMG, d.keys(e.buildAPI(f)), d.now()); err != nil {
 		return nil, err
 	}
 	return &idx, nil

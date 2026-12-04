@@ -394,14 +394,18 @@ program. `Config` fields:
 
 - `Name`: program name in errors, help and completion (default `admrl`).
 - `ConfigDir`, `APIURL`, `EdgeWireTrust`: where the login lives, the default
-  API, and the EdgeWire trust file (`ewtrust.ParseConfig` format).
+  API (also for `build`, `board` and `onboard`, after `--api`, `ADMRL_API_URL` and
+  `ADMRL_API`), and the EdgeWire trust file (`ewtrust.ParseConfig` format).
 - `Extend(e *cli.Env, root)`: add commands (groups `cli.Group*`,
   `cli.AnnotationNoStore`) or add flags to built-in commands (`root.Find`).
   Commands use `Env` (`AuthClient`, `Relogin`, `SignedOut`, `Stdin/Stdout/Stderr`,
   `StdinIsTerminal`, `Style`, `Name`) and `cli.Args`, `cli.UsageError`.
   `Env.OpenRescue(ctx, cli.RescueOpen{...})` opens a rescue session for any
   application with the same `--lan` rule and automatic rescue LAN issue as
-  `exec` (`cli.LANFlags` binds `--lan`/`--lan-addr`); `Env.AddRescueApp(name,
+  `exec` (`cli.LANFlags` binds `--lan`/`--lan-addr`). An application with no
+  local-mode target always opens online, and a device that needs a newer CLI
+  (409 `client_upgrade_required`) is the same one-line error as in `exec`;
+  `Env.AddRescueApp(name,
   app)` adds an `--app` name to `rescue lan issue`. A rescue session over the
   LAN is an `sshproxy.Session` with `LAN()` true.
 - `ExecSession(cmd) *cli.ExecSession`: the session `shell` and `exec` open

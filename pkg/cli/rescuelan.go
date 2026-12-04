@@ -88,7 +88,9 @@ func (r *Rescue) Close() {
 
 // OpenRescue opens a rescue session online or, per --lan, over the local
 // network, and stores a rescue LAN credential after an online open whose
-// response says rescue_lan_available.
+// response says rescue_lan_available. A device saved for local mode is used
+// only for applications local mode serves. A 409 client_upgrade_required is
+// the same one-line error the built-in commands print.
 func (e *Env) OpenRescue(ctx context.Context, r RescueOpen) (*Rescue, error) {
 	if err := e.needStore(); err != nil {
 		return nil, err
@@ -121,16 +123,29 @@ func deviceArgID(arg string) string {
 
 func (e *Env) openRescue(ctx context.Context, r RescueOpen) (*Rescue, error) {
 	// A device saved by 'admrl local trust' goes over the local network
-	// (a file read; no other target touches the LAN).
-	if t := e.localFor(r.Device); t != nil {
-		rs, err := e.openLocal(ctx, t, r)
-		if errors.Is(err, errLocalClaimed) {
+	// (a file read; no other target touches the LAN). Applications with no
+	// local target (an embedding program's own) always use the cloud.
+	if _, ok := localTargets[r.Application]; ok {
+		if t := e.localFor(r.Device); t != nil {
+			rs, err := e.openLocal(ctx, t, r)
+			if !errors.Is(err, errLocalClaimed) {
+				return rs, err
+			}
 			fmt.Fprintf(e.stderr, "%s: %s; using the cloud\n", e.name(), claimedMsg(t.dev.Name))
-			return e.openCloud(ctx, r)
 		}
-		return rs, err
 	}
-	return e.openCloud(ctx, r)
+	rs, err := e.openCloud(ctx, r)
+	return rs, upgradeLine(err)
+}
+
+// upgradeLine turns the API's 409 client_upgrade_required into the one line
+// every session route prints.
+func upgradeLine(err error) error {
+	var ae *api.Error
+	if errors.As(err, &ae) && ae.Code == codeClientUpgrade {
+		return errClientUpgrade
+	}
+	return err
 }
 
 func (e *Env) openCloud(ctx context.Context, r RescueOpen) (*Rescue, error) {

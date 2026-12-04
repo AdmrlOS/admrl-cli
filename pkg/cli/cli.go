@@ -28,7 +28,8 @@ type Config struct {
 	// unset. Empty means <user config dir>/admrl.
 	ConfigDir string
 	// APIURL is the API used when neither --api, $ADMRL_API nor the saved
-	// login names one. Empty means api.DefaultBaseURL.
+	// login names one (build, board and onboard: --api, $ADMRL_API_URL,
+	// $ADMRL_API). Empty means api.DefaultBaseURL.
 	APIURL string
 	// EdgeWireTrust, if set, replaces the embedded EdgeWire issuer keys
 	// (a trust file: roots and legacy issuer entries) for the whole process;

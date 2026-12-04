@@ -252,9 +252,6 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 		}
 		var apiErr *api.Error
 		if errors.As(err, &apiErr) && apiErr.Status != 401 {
-			if apiErr.Code == codeClientUpgrade {
-				return errClientUpgrade
-			}
 			if se := e.serviceProblem(ctx, &f.df, deviceArg, f.service, apiErr.Code, apiErr.Message); se != nil {
 				return se
 			}
