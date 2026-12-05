@@ -89,3 +89,52 @@ func TestHeldWriteNamesItsItem(t *testing.T) {
 		t.Fatalf("held = %+v (%v), want one item %+v", h, err, want)
 	}
 }
+
+// A write whose push the device refused is a PushRefusedError from Raw and
+// Do, with the stored answer; a failed push without a refusal reason (an
+// older API, or a push that failed for another cause) is a success as
+// before.
+func TestPushRefusedShapes(t *testing.T) {
+	cases := []struct {
+		name, method, push, refused, body, reason string
+	}{
+		{"headers", "PUT", "failed", "superseded", `{"data":{"kind":"Device"}}`, "superseded"},
+		{"headers, other case", "PATCH", " Failed ", " replayed ", `{}`, "replayed"},
+		{"adopt body", "POST", "", "", `{"success":true,"data":{"push":"failed","push_refused":"scope"}}`, "scope"},
+		{"failed without a reason", "PUT", "failed", "", `{"data":{"push":"failed"}}`, ""},
+		{"sent with a stray reason", "PUT", "sent", "scope", `{}`, ""},
+		{"GET is a read", "GET", "failed", "scope", `{}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.push != "" {
+					w.Header().Set(PushHeader, tc.push)
+				}
+				if tc.refused != "" {
+					w.Header().Set(PushRefusedHeader, tc.refused)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rerr := c.Raw(context.Background(), &Request{Method: tc.method, Path: "/v1/x"})
+			derr := c.Do(context.Background(), tc.method, "/v1/x", nil, nil)
+			for what, err := range map[string]error{"Raw": rerr, "Do": derr} {
+				p, ok := AsPushRefused(err)
+				if tc.reason == "" {
+					if err != nil {
+						t.Errorf("%s: %v", what, err)
+					}
+					continue
+				}
+				if !ok || p.Reason != tc.reason || Stored(err) == nil || Stored(err).Status != 200 {
+					t.Errorf("%s: %v %+v", what, err, p)
+				}
+			}
+		})
+	}
+}

@@ -61,6 +61,10 @@ type pendingView struct {
 	Error            string    `json:"error,omitempty"`
 	Reply            []byte    `json:"reply,omitempty"`
 	Bytes            []byte    `json:"bytes,omitempty"`
+	// Release is the signed release of a release item (its manifest must be
+	// Bytes); only its signatures and log proof are used, and they verify
+	// against keys compiled into this admrl.
+	Release *updates.SignedRelease `json:"release,omitempty"`
 }
 
 const (
@@ -85,6 +89,10 @@ type checkedItem struct {
 	images, hostAccess, access []string
 	modules                    []*container.WasmModule
 	nfs                        []string // NFS exports mounted, "server:path"
+	release                    *releaseInfo
+	// seen is when this machine first saw a release (approve watch);
+	// zero when not known.
+	seen time.Time
 	// problems are mismatches between the bytes and the API's claims; refusal
 	// is why the item cannot be approved here. Either means never sign.
 	problems []string
@@ -162,9 +170,13 @@ var bodyDecoders = map[string]func([]byte) (*decoded, error){
 // acting content, with the subject class of that content.
 var replySubjects = map[string]string{"desired.pull": "desired", "config.pull": "container", "network": "network", "identity": "identity"}
 
-// checkItem runs every check on v (fetched with its bytes) for control id
-// ctl. It never returns nil.
-func checkItem(v *pendingView, ctl string) *checkedItem {
+// checkItem is checkItemAt for an unknown API: a release item is refused.
+func checkItem(v *pendingView, ctl string) *checkedItem { return checkItemAt(v, ctl, "") }
+
+// checkItemAt runs every check on v (fetched with its bytes) for control
+// id ctl, served by the API apiBase (it picks the release keys). It never
+// returns nil.
+func checkItemAt(v *pendingView, ctl, apiBase string) *checkedItem {
 	ci := &checkedItem{v: v, fleet: v.FleetID}
 	bad := func(f string, a ...any) { ci.problems = append(ci.problems, fmt.Sprintf(f, a...)) }
 	if v.ControlID != "" && v.ControlID != ctl {
@@ -179,8 +191,22 @@ func checkItem(v *pendingView, ctl string) *checkedItem {
 		ci.refusal = "the API served no bytes for it"
 		return ci
 	}
-	if v.Class != core.ClassConfig && v.Class != core.ClassCommand {
-		ci.refusal = fmt.Sprintf("class %q: only config and command items are approved with this version", v.Class)
+	if v.Class != core.ClassConfig && v.Class != core.ClassCommand && v.Class != core.ClassRelease {
+		ci.refusal = fmt.Sprintf("class %q: only config, command and release items are approved with this version", v.Class)
+		return ci
+	}
+	if v.Class == core.ClassRelease {
+		if dev, ok := releaseSubject(v.Subject); !ok || dev != v.DeviceID {
+			bad("the API names subject %q, which is not the update subject of device %s", v.Subject, v.DeviceID)
+		}
+		if v.Kind != kindBody {
+			bad("the API says kind %q; a release statement is a message body", v.Kind)
+		}
+		ci.content = sha256.Sum256(v.Bytes)
+		ci.leafCheck()
+		if ci.ok() {
+			checkRelease(ci, apiBase)
+		}
 		return ci
 	}
 	// The subject the API says it parked the message on must name the same
@@ -226,19 +252,27 @@ func checkItem(v *pendingView, ctl string) *checkedItem {
 	if d.fleet != "" && !strings.EqualFold(d.fleet, v.FleetID) {
 		bad("the bundle moves the device to fleet %s, the API says fleet %s", d.fleet, v.FleetID)
 	}
+	ci.leafCheck()
+	return ci
+}
+
+// leafCheck compares ci.content and the leaf computed from it with the
+// API's content_hash and leaf.
+func (ci *checkedItem) leafCheck() {
+	v := ci.v
+	bad := func(f string, a ...any) { ci.problems = append(ci.problems, fmt.Sprintf(f, a...)) }
 	if got := hex.EncodeToString(ci.content[:]); !strings.EqualFold(got, v.ContentHash) {
 		bad("the API says content_hash %s, the bytes hash to %s", v.ContentHash, got)
 	}
 	leaf, err := core.Leaf(v.Class, v.DeviceID, v.SubjectClass, ci.content)
 	if err != nil {
 		bad("no leaf for class %q, device %q, subject class %q", v.Class, v.DeviceID, v.SubjectClass)
-		return ci
+		return
 	}
 	ci.leaf = leaf
 	if got := hex.EncodeToString(leaf[:]); !strings.EqualFold(got, v.Leaf) {
 		bad("the API says leaf %s, the computed leaf is %s", v.Leaf, got)
 	}
-	return ci
 }
 
 // subjectClassOf returns the subject class and device of an acting
@@ -435,7 +469,7 @@ func describeConfiguration(d *decoded, label string, c *container.Configuration)
 		d.nfs = append(d.nfs, m.Server+":"+m.Path)
 	}
 	if len(c.Environment) > 0 {
-		add("  environment %s", strings.Join(sortedKeys(c.Environment), ", "))
+		add("  environment %s", envText(c.Environment, ", "))
 	}
 	if c.Auth != nil {
 		add("  registry credentials present (not shown)")
@@ -481,7 +515,7 @@ func describeServiceSet(d *decoded, s *container.ServiceSet) {
 			line += ", ports " + portsText(svc.Ports)
 		}
 		if len(svc.Environment) > 0 {
-			line += ", environment " + strings.Join(sortedKeys(svc.Environment), " ")
+			line += ", environment " + envText(svc.Environment, " ")
 		}
 		if svc.Auth != nil {
 			line += ", registry credentials present (not shown)"
@@ -504,6 +538,18 @@ func describeServiceSet(d *decoded, s *container.ServiceSet) {
 		describeEdgeWire(d, "services", s.EdgeWire)
 	}
 	addHostAccess(d, s.HostAccess())
+}
+
+// envText lists environment variables by name, each with a short
+// fingerprint of its value (first 8 hex of sha256 over name, 0x00, value):
+// a changed value shows in the outline and its diff, the value does not.
+func envText(env map[string]string, sep string) string {
+	out := make([]string, 0, len(env))
+	for _, k := range sortedKeys(env) {
+		h := sha256.Sum256([]byte(k + "\x00" + env[k]))
+		out = append(out, k+"("+hex.EncodeToString(h[:4])+")")
+	}
+	return strings.Join(out, sep)
 }
 
 func portsText(ps []container.Port) string {

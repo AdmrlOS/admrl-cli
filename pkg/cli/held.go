@@ -56,7 +56,7 @@ func bindHeld(c *cobra.Command) *heldFlags {
 	if fs.Lookup("yes") == nil {
 		fs.Bool("yes", false, "do not ask before signing a held action that is exactly what was asked for (not a configuration: --yes-config)")
 	}
-	fs.BoolVar(&hf.yesConfig, "yes-config", false, "with --yes: also sign a held configuration without asking (it cannot be compared with the request)")
+	fs.BoolVar(&hf.yesConfig, "yes-config", false, "with --yes: also sign a held configuration or release without asking (neither can be compared with the request)")
 	fs.BoolVar(&hf.noSign, "no-sign", false, "when held for approval: never sign here, report it (exit 5)")
 	fs.StringVar(&hf.keys, "keys", "", "keys `DIR` for signing a held action (default $ADMRL_CONTROL_KEYS, then ~/.admrl-control)")
 	fs.StringVar(&hf.out, "approval-out", "", "when held and more signatures are needed: the proposal `FILE` (default ./approval-<item>.proposal.json)")
@@ -90,6 +90,11 @@ type heldReq struct {
 	// config: it changes a configuration, so the held message is a desired
 	// bundle Admiral renders, which nothing here can be compared with.
 	config bool
+	// release: it installs a release (a rollout of an update), so the held
+	// message is a release statement of one of components (any when
+	// empty); its version is not part of the request.
+	release    bool
+	components []string
 	// match compares a command's operation and parameters; nil with config.
 	match func(*checkedItem) []string
 }
@@ -106,6 +111,14 @@ func (r *heldReq) compare(ci *checkedItem) []string {
 	}
 	bundle := ci.v.Kind == kindBundle && ci.v.SubjectClass == "desired"
 	switch {
+	case r.release && ci.v.Class != core.ClassRelease:
+		d = append(d, fmt.Sprintf("message: asked %s, held a %s %s message", r.what, ci.v.Class, ci.v.SubjectClass))
+	case r.release:
+		if len(r.components) > 0 && !slices.Contains(r.components, ci.v.SubjectClass) {
+			d = append(d, fmt.Sprintf("component: asked %s, held %s", strings.Join(r.components, " or "), ci.v.SubjectClass))
+		}
+	case ci.v.Class == core.ClassRelease:
+		d = append(d, "message: asked "+r.what+", held a release")
 	case r.config && !bundle:
 		d = append(d, fmt.Sprintf("message: asked a configuration change, held a %s %s message", ci.v.Class, ci.v.SubjectClass))
 	case r.config:
@@ -291,9 +304,53 @@ func gateRefusal(err error, what string) error {
 		return fmt.Errorf("%s: not sent: the organisation approval check is unavailable; run the command again shortly", what)
 	case "device_refused_approval":
 		reason, _ := ae.Data["reason"].(string)
-		return fmt.Errorf("%s: the device refused the organisation approval it was sent with (%s): nothing was done", what, inert(orNone(reason)))
+		return &exitErr{code: exitRefused, err: fmt.Errorf("%s: nothing was done: the device refused the organisation approval it was sent with: %s", what, refusalText(reason))}
 	}
 	return nil
+}
+
+// exitRefused: the device refused the organisation approval a message
+// carried (a document write was stored; its push was refused).
+const exitRefused = 7
+
+// deviceRefusals says in plain words why a device refused an approval, per
+// the agent's reason names (admiral-init internal/orgcontrol).
+var deviceRefusals = map[string]string{
+	"superseded":        "the device already applied a configuration approved after this one; this approval is older. Approve the newest item again ('admrl approve list --device ID')",
+	"replayed":          "the device had already used this approval for this exact command; approve the command again to run it once more",
+	"expired":           "the approval had expired when the device checked it (or the device's clock is ahead); approve the item again",
+	"scope":             "the delegation that signed the approval does not cover the device's fleet as the device knows it; approve it as a key set signer or under a delegation for that fleet",
+	"approval_required": "the device enforces your key set and the message carried no approval it could use; approve the item ('admrl approve list --device ID')",
+	"replay_full":       "the device's record of used command approvals is full; it takes new commands again as older approvals expire",
+	"replay_store":      "the device cannot write its record of used command approvals (its storage); it refuses commands until that is fixed",
+	"control_action":    "the configuration carries a control action, which a configuration approval never covers; send the action as its own command",
+}
+
+// deviceRefused is the device's reason of a 409 device_refused_approval
+// answer, or "".
+func deviceRefused(err error) string {
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusConflict {
+		return ""
+	}
+	if code, _ := ae.Data["error_code"].(string); cmp.Or(code, ae.Code) != "device_refused_approval" {
+		return ""
+	}
+	reason, _ := ae.Data["reason"].(string)
+	return orDefault(strings.TrimSpace(reason), "unknown")
+}
+
+// refusalText is the device's reason in plain words: its own name first,
+// an unknown reason as it is.
+func refusalText(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if m, ok := deviceRefusals[reason]; ok {
+		return reason + ": " + m
+	}
+	if m, ok := approveRefusals[reason]; ok {
+		return reason + ": " + m
+	}
+	return inert(orDefault(reason, "no reason given"))
 }
 
 // heldItems handles the pending items refs (none: a document write whose
@@ -407,8 +464,13 @@ func (e *Env) heldGroup(ctx context.Context, c *api.Client, hf *heldFlags, req *
 	ids := make([]string, len(refs))
 	base := len(out.PendingApproval)
 	for i, r := range refs {
+		if r.Class == "" { // a rollout row names no class: the item does
+			if v, err := getPending(ctx, c, ctl, r.ID); err == nil {
+				refs[i].Class = v.Class
+			}
+		}
 		ids[i] = r.ID
-		out.PendingApproval = append(out.PendingApproval, heldItemJSON{ID: r.ID, Control: r.Control, Class: r.Class})
+		out.PendingApproval = append(out.PendingApproval, heldItemJSON{ID: r.ID, Control: r.Control, Class: refs[i].Class})
 	}
 	js := out.PendingApproval[base:]
 	approveCmd := fmt.Sprintf("%s approve sign %s --name %s", e.name(), strings.Join(ids, " "), name)
@@ -416,7 +478,7 @@ func (e *Env) heldGroup(ctx context.Context, c *api.Client, hf *heldFlags, req *
 	for _, r := range refs {
 		writeRow(e.stdout, "item", r.ID)
 		writeRow(e.stdout, "key set", name)
-		writeRow(e.stdout, "class", orNone(r.Class))
+		writeRow(e.stdout, "class", orDefault(r.Class, "not known (the item could not be read)"))
 	}
 	notSigned := func(why string) (heldOutcome, error) {
 		if why != "" {
@@ -456,7 +518,7 @@ func (e *Env) heldGroup(ctx context.Context, c *api.Client, hf *heldFlags, req *
 			_, _ = notSigned("")
 			return heldWaiting, err
 		}
-		cis[i] = checkItem(v, ctl)
+		cis[i] = checkItemAt(v, ctl, c.BaseURL)
 		js[i].DeviceID = v.DeviceID
 	}
 	a, why, err := e.heldApprover(ctx, c, keys, kids, lc, cis)
@@ -550,12 +612,14 @@ func (e *Env) heldSign(ctx context.Context, hf *heldFlags, req *heldReq, a *appr
 		return heldWaiting, errors.New("the held message is not what this command asked for: nothing was signed. Report it; see it with 'admrl approve show ID'")
 	}
 	var refused []string
-	bundles := 0
+	bundles, releases := 0, 0
 	for _, ci := range cis {
 		fmt.Fprint(w, itemText(ci))
 		if r := a.refuse(ci); r != "" {
 			writeRow(w, "NOT SIGNED", r)
 			refused = append(refused, r)
+		} else if ci.v.Class == core.ClassRelease {
+			releases++
 		} else if ci.v.Kind == kindBundle {
 			bundles++
 			for _, l := range e.earlierBundle(ctx, a.c, a.lc, ci) {
@@ -578,6 +642,9 @@ func (e *Env) heldSign(ctx context.Context, hf *heldFlags, req *heldReq, a *appr
 	if bundles > 0 {
 		fmt.Fprintln(w, "A configuration is rendered by Admiral: it cannot be compared with your request, so the outline and the earlier-bundle comparison above are the check.")
 	}
+	if releases > 0 {
+		fmt.Fprintln(w, "A release is checked against Admiral's signatures and the release keys compiled into this admrl, not against your request: check its version and files above.")
+	}
 	byClass := map[string][]*checkedItem{}
 	ttls := map[string]time.Duration{}
 	var parts []string
@@ -597,8 +664,9 @@ func (e *Env) heldSign(ctx context.Context, hf *heldFlags, req *heldReq, a *appr
 	fmt.Fprintln(w, outlineNote(e.name()))
 	fmt.Fprintf(w, "Approve %s as %s?\n", strings.Join(parts, " and "), a.key.KID())
 	// --yes stands for the confirmation only where the held message was
-	// compared with the request; a configuration also needs --yes-config.
-	if !hf.yes() || (bundles > 0 && !hf.yesConfig) {
+	// compared with the request; a configuration or a release also needs
+	// --yes-config.
+	if !hf.yes() || (bundles+releases > 0 && !hf.yesConfig) {
 		if err := e.confirmYes(ctx); err != nil {
 			out.Outcome = "not_confirmed"
 			fmt.Fprintf(w, "Approve it later with: %s\n", approveCmd)
@@ -715,6 +783,10 @@ func (e *Env) awaitSent(ctx context.Context, a *approver, wait time.Duration, ci
 			sent++
 			j.State = "sent"
 			fmt.Fprintf(e.stdout, "Item %s: sent to device %s.\n", inert(ci.v.ID), inert(ci.v.DeviceID))
+		case v.State == "withdrawn":
+			failed++
+			j.State = v.State
+			fmt.Fprintf(e.stdout, "Item %s: withdrawn: it will never be sent.\n", inert(ci.v.ID))
 		default:
 			failed++
 			j.State, j.Error = v.State, v.Error

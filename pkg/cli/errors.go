@@ -112,6 +112,13 @@ func (e *Env) report(cmd *cobra.Command, err error) int {
 			fmt.Fprintln(w, "  -", inert(f))
 		}
 	}
+	r := deviceRefused(err)
+	if pr, ok := api.AsPushRefused(err); ok {
+		r = pr.Reason
+	}
+	if r != "" {
+		fmt.Fprintln(w, "  the device refused the organisation approval:", refusalText(r))
+	}
 	if h, ok := api.AsHeld(err); ok && len(h.Items) > 0 {
 		for _, it := range h.Items {
 			_, name := splitControl(it.Control)

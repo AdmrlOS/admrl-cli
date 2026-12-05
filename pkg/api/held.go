@@ -19,6 +19,45 @@ const (
 	PendingControlHeader = "X-Admrl-Pending-Control"
 )
 
+// PushRefusedHeader carries the device's reason when it refused the
+// organisation approval a document write's push carried (X-Admrl-Push:
+// failed).
+const PushRefusedHeader = "X-Admrl-Push-Refused"
+
+// PushRefusedError is a 2xx answer to a write that was stored but whose push
+// the device refused: the approval it carried was not accepted (customer-held
+// control). Raw and Do return it instead of a success.
+type PushRefusedError struct {
+	// Reason is the device's reason name (superseded, replayed, expired,
+	// scope, approval_required, ...), as the API passes it on.
+	Reason string
+	// Response is the 2xx answer: the write itself was stored.
+	Response *Response
+}
+
+func (p *PushRefusedError) Error() string {
+	return "the change was stored, but the device refused the organisation approval its push carried (" + p.Reason + ")"
+}
+
+// AsPushRefused returns the refused push in err.
+func AsPushRefused(err error) (*PushRefusedError, bool) {
+	var p *PushRefusedError
+	ok := errors.As(err, &p)
+	return p, ok
+}
+
+// Stored is the 2xx answer of a write that was stored although its push is
+// held or was refused, or nil.
+func Stored(err error) *Response {
+	if h, ok := AsHeld(err); ok {
+		return h.Response
+	}
+	if p, ok := AsPushRefused(err); ok {
+		return p.Response
+	}
+	return nil
+}
+
 // PendingRef names one pending item of customer-held control: the API holds
 // the device message under ID until the key set Control approves it.
 type PendingRef struct {
@@ -66,7 +105,31 @@ func AsHeld(err error) (*HeldError, bool) {
 //   - the push header "held" (document writes: the document is stored), with
 //     the item in the pending headers when the API names it;
 //   - data.push "held" (adopt local override answers in its body).
-func heldAnswer(method string, status int, hdr http.Header, body []byte) *HeldError {
+//
+// A push the device refused (header "failed" with the refused header, or
+// data.push "failed" with data.push_refused) is a *PushRefusedError.
+func heldAnswer(method string, status int, hdr http.Header, body []byte) error {
+	if h := held(method, status, hdr, body); h != nil {
+		return h
+	}
+	if method == http.MethodGet || method == http.MethodHead || status < 200 || status > 299 {
+		return nil
+	}
+	resp := &Response{Status: status, Header: hdr, Body: body}
+	if reason := strings.TrimSpace(hdr.Get(PushRefusedHeader)); reason != "" && strings.EqualFold(strings.TrimSpace(hdr.Get(PushHeader)), "failed") {
+		return &PushRefusedError{Reason: reason, Response: resp}
+	}
+	var d struct {
+		Push    any    `json:"push"`
+		Refused string `json:"push_refused"`
+	}
+	if json.Unmarshal(Unwrap(body), &d) == nil && d.Push == "failed" && strings.TrimSpace(d.Refused) != "" {
+		return &PushRefusedError{Reason: strings.TrimSpace(d.Refused), Response: resp}
+	}
+	return nil
+}
+
+func held(method string, status int, hdr http.Header, body []byte) *HeldError {
 	if method == http.MethodGet || method == http.MethodHead || status < 200 || status > 299 {
 		return nil
 	}

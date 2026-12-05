@@ -591,6 +591,15 @@ func TestApproveProposalTwoOfThree(t *testing.T) {
 	if len(af.uploads) != 0 {
 		t.Fatal("uploaded below the threshold")
 	}
+	// carol holds no chain: submit never takes the API's first copy.
+	if code, _, e := c.approve("", "submit", prop); code != 1 || !strings.Contains(e, "this machine holds no verified chain of key set default") ||
+		!strings.Contains(e, "'admrl control verify --name default'") {
+		t.Fatalf("submit without a chain: %d %s", code, e)
+	}
+	if _, err := os.Stat(filepath.Join(c.keys, "chains")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("submit took a chain: %v", err)
+	}
+	c.ok("verify")
 	if code, _, e := c.approve("", "submit", prop); code != 1 || !strings.Contains(e, "not enough signatures yet") {
 		t.Fatalf("early submit: %d %s", code, e)
 	}
@@ -851,7 +860,7 @@ func TestApprovePolicyRules(t *testing.T) {
 		if !tc.ci.ok() {
 			t.Fatalf("%s: item does not check: %v %s", tc.name, tc.ci.problems, tc.ci.refusal)
 		}
-		got := tc.p.allow(tc.ci)
+		got := tc.p.allow(tc.ci, time.Now())
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
@@ -1134,7 +1143,7 @@ func TestApproveCommandsDocumented(t *testing.T) {
 			t.Errorf("README does not document %q", c.CommandPath())
 		}
 	}
-	if n != 6 {
+	if n != 7 {
 		t.Errorf("%d approve commands", n)
 	}
 	for _, args := range [][]string{
@@ -1145,6 +1154,8 @@ func TestApproveCommandsDocumented(t *testing.T) {
 		{"approve", "submit", "f"},
 		{"approve", "watch", "--policy", "p", "--kid", "k", "--delegation", "x", "--interval", "30s", "--keys", "/k"},
 		{"approve", "status", "id", "--json"},
+		{"approve", "withdraw", "id", "--name", "p"},
+		{"approve", "list", "--class", "release", "--state", "withdrawn"},
 	} {
 		resolveForm(t, args...)
 	}
@@ -1250,7 +1261,7 @@ func FuzzParsePolicy(f *testing.F) {
 		if err != nil {
 			return
 		}
-		_ = p.allow(ci)
+		_ = p.allow(ci, time.Now())
 		if p.MaxBatch < 1 || (p.Config == nil && p.Command == nil) {
 			t.Fatalf("accepted a policy that allows nothing: %s", b)
 		}

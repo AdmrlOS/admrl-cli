@@ -63,6 +63,9 @@ func exitCode(err error) int {
 	if _, ok := api.AsHeld(err); ok {
 		return exitHeld // a held answer no command handled is still not done
 	}
+	if _, ok := api.AsPushRefused(err); ok || deviceRefused(err) != "" {
+		return exitRefused
+	}
 	if api.IsStatus(err, http.StatusConflict) {
 		return exitConflict
 	}
@@ -594,8 +597,8 @@ func putDoc(ctx context.Context, c *api.Client, plural, id, rv string, doc *docu
 		h.Set("If-Match", rv)
 	}
 	resp, err := c.Raw(ctx, &api.Request{Method: http.MethodPut, Path: docPath(plural, id), Header: h, Body: body})
-	if held, ok := api.AsHeld(err); ok { // stored; its push is held
-		d, _ := documents.FromJSON(api.Unwrap(held.Response.Body))
+	if r := api.Stored(err); r != nil { // stored; its push is held or was refused
+		d, _ := documents.FromJSON(api.Unwrap(r.Body))
 		return d, err
 	}
 	if err != nil {
@@ -659,9 +662,14 @@ const editHeader = `# Edit the %s document below. Lines starting with '#' are ig
 # an empty file or no change cancels.
 `
 
-// docHeld finishes a document write whose push to the device is held: the
-// document was stored and is reported so, then the held push is handled.
+// docHeld finishes a document write that was stored (and reported so)
+// whose push to the device is held, which it handles, or was refused by the
+// device, which it explains (exit 7).
 func (e *Env) docHeld(ctx context.Context, c *api.Client, hf *heldFlags, plural, id, ref string, err error) error {
+	if pr, ok := api.AsPushRefused(err); ok {
+		return &exitErr{code: exitRefused, err: fmt.Errorf("%s was stored, but the device refused the organisation approval its push carried, so the device does not run it: %s",
+			ref, refusalText(pr.Reason))}
+	}
 	req := &heldReq{what: "the change to " + ref, config: true}
 	if plural == "devices" {
 		req.device = id
@@ -755,7 +763,7 @@ func (e *Env) edit(ctx context.Context, df *docFlags, hf *heldFlags, yes bool, p
 		return nil
 	}
 	updated, err := putDoc(ctx, c, plural, id, rv, next)
-	if _, ok := api.AsHeld(err); ok {
+	if api.Stored(err) != nil {
 		e.reportUpdated(orig, updated, "edited")
 		return e.docHeld(ctx, c, hf, plural, id, orig.Ref(), err)
 	}
@@ -824,10 +832,10 @@ func (e *Env) apply(ctx context.Context, df *docFlags, hf *heldFlags, file strin
 			return nil
 		}
 		updated, err := putDoc(ctx, c, plural, id, d.Meta().ResourceVersion, d)
-		if _, ok := api.AsHeld(err); ok {
+		if api.Stored(err) != nil {
 			e.reportUpdated(d, updated, "configured")
 			if herr := e.docHeld(ctx, c, hf, plural, id, d.Ref(), err); herr != nil {
-				if exitCode(herr) != exitHeld && exitCode(herr) != exitPartial {
+				if x := exitCode(herr); x != exitHeld && x != exitPartial && x != exitRefused {
 					return herr
 				}
 				heldErr = cmp.Or(heldErr, herr)
@@ -890,8 +898,8 @@ func patchDoc(ctx context.Context, c *api.Client, plural, id string, patch map[s
 		Method: http.MethodPatch, Path: docPath(plural, id), Body: body,
 		ContentType: "application/merge-patch+json",
 	})
-	if held, ok := api.AsHeld(err); ok { // stored; its push is held
-		d, _ := documents.FromJSON(api.Unwrap(held.Response.Body))
+	if r := api.Stored(err); r != nil { // stored; its push is held or was refused
+		d, _ := documents.FromJSON(api.Unwrap(r.Body))
 		return d, err
 	}
 	if err != nil {
@@ -924,7 +932,7 @@ func (e *Env) move(ctx context.Context, df *docFlags, hf *heldFlags, fleet, dev 
 		return err
 	}
 	updated, err := patchDoc(ctx, c, "devices", id, documents.MovePatch(fleetID), "move device "+dev)
-	_, held := api.AsHeld(err)
+	held := api.Stored(err) != nil
 	if err != nil && !held {
 		return err
 	}
@@ -953,7 +961,7 @@ func (e *Env) override(ctx context.Context, df *docFlags, hf *heldFlags, sets, u
 		return err
 	}
 	updated, err := patchDoc(ctx, c, "devices", id, patch, "override device "+dev)
-	_, held := api.AsHeld(err)
+	held := api.Stored(err) != nil
 	if err != nil && !held {
 		return err
 	}

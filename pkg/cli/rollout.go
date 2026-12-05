@@ -15,6 +15,7 @@ import (
 	"github.com/qdynamicsco/admrl-cli/internal/documents"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
 	"github.com/qdynamicsco/admrl-cli/pkg/ui"
+	core "github.com/qdynamicsco/admrl-core/api/orgcontrol"
 	"github.com/spf13/pflag"
 )
 
@@ -587,11 +588,16 @@ func (e *Env) rolloutStatus(ctx context.Context, f *rolloutStatusFlags, rollout 
 // (status waiting_approval) and what the rollout asked those devices to do.
 func rolloutHeld(r map[string]any, rows []map[string]any) ([]api.PendingRef, *heldReq) {
 	req := &heldReq{what: "rollout " + orDash(firstStr(r, "name", "id")) + " (" + orDash(str(r, "type")) + ")", deviceOf: map[string]string{}}
+	class := "" // rows name no class; the rollout type says it (else heldGroup reads the item)
 	switch t := str(r, "type"); t {
 	case "", "config":
-		req.config = true
+		req.config, class = true, core.ClassConfig
 	case "rollback":
-		req.match = matchOperation("device.control", t)
+		req.match, class = matchOperation("device.control", t), core.ClassCommand
+	case "initram_update":
+		req.release, req.components, class = true, []string{"initram"}, core.ClassRelease
+	case "kernel_update", "modules_update", "system_update":
+		req.release, class = true, core.ClassRelease
 	}
 	var refs []api.PendingRef
 	for _, row := range rows {
@@ -599,7 +605,7 @@ func rolloutHeld(r map[string]any, rows []map[string]any) ([]api.PendingRef, *he
 		if fieldStr(row, "status") != "waiting_approval" || str(pa, "id") == "" {
 			continue
 		}
-		refs = append(refs, api.PendingRef{ID: str(pa, "id"), Control: str(pa, "control")})
+		refs = append(refs, api.PendingRef{ID: str(pa, "id"), Control: str(pa, "control"), Class: orDefault(str(pa, "class"), class)})
 		req.deviceOf[str(pa, "id")] = rowDeviceID(row)
 	}
 	return refs, req

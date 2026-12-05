@@ -33,11 +33,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const approveLong = `Approve the config and command items Admiral holds for devices whose fleet follows
-a key set ('admrl control'). Each item is fetched as the exact bytes the device
-would get; the CLI decodes and hashes them itself, shows what they do and signs
-only that. What the API says about an item is checked against the bytes; a
-mismatch is shown and the item is never signed.
+const approveLong = `Approve the config, command and release items Admiral holds for devices whose fleet
+follows a key set ('admrl control'). Each item is fetched as the exact bytes the
+device would get; the CLI decodes and hashes them itself, shows what they do and
+signs only that. What the API says about an item is checked against the bytes; a
+mismatch is shown and the item is never signed. A release statement is signed
+only when Admiral's signatures verify against the release keys compiled into
+this admrl for the API's environment (production or staging).
 
 Sign as a signer of the key set (threshold 1 uploads at once; a higher threshold
 writes a proposal file that the other signers check and sign), or as a delegate
@@ -59,7 +61,7 @@ func (e *Env) approveGroup() *cobra.Command {
 
 	var lf approveListFlags
 	list := &cobra.Command{
-		Use:   "list [--name NAME] [--class config|command] [--device D] [--fleet F] [--state S] [--json]",
+		Use:   "list [--name NAME] [--class config|command|release] [--device D] [--fleet F] [--state S] [--json]",
 		Short: "list the items waiting for approval",
 		Long: lines("Lists the items of the key set (default state pending), newest first, as the API reports",
 			"them. Use 'show' to see what an item does: it checks the item's bytes."),
@@ -69,12 +71,12 @@ func (e *Env) approveGroup() *cobra.Command {
 	}
 	lf.df.bind(list.Flags(), flagsDoc)
 	nameFlag(list, &lf.name)
-	list.Flags().StringVar(&lf.class, "class", "", "config or command")
+	list.Flags().StringVar(&lf.class, "class", "", "config, command or release")
 	list.Flags().StringVar(&lf.device, "device", "", "device `name or id`")
 	list.Flags().StringVar(&lf.fleet, "fleet", "", "fleet `name or id`")
-	list.Flags().StringVar(&lf.state, "state", "pending", "pending, approved, sent, failed, expired or superseded")
+	list.Flags().StringVar(&lf.state, "state", "pending", "pending, approved, sent, failed, expired, superseded or withdrawn")
 	list.Flags().BoolVar(&lf.json, "json", false, "print JSON")
-	enum(list, "class", core.ClassConfig, core.ClassCommand)
+	enum(list, "class", approveClasses...)
 	enum(list, "state", itemStates...)
 
 	var sf ctlReadFlags
@@ -105,7 +107,10 @@ func (e *Env) approveGroup() *cobra.Command {
 			"threshold-1 key set it uploads at once; with a higher threshold it writes a proposal file.",
 			"Given a PROPOSAL file it checks every item against bytes it fetches itself and adds this",
 			"machine's signature. --ttl sets the approval's lifetime (default 30m for commands, 7 days",
-			"for config; at most 1 hour and 30 days). --yes skips the question only with --policy."),
+			"for config, 30 days for releases; at most 1 hour, 30 days and 1 year). A release is signed",
+			"only when Admiral's signatures verify against the release keys compiled into this admrl,",
+			"and never below the newest sequence this machine approved for its component and fleet.",
+			"--yes skips the question only with --policy."),
 		Example: lines("  admrl approve sign 0c5e4b1a-1f2d-4e5f-8a9b-0c1d2e3f4a5b",
 			"  admrl approve sign --all --class command --device edge-1 --kid alice",
 			"  admrl approve sign --all --policy ci-policy.json --yes --delegation 0123456789abcdef0123456789abcdef",
@@ -116,16 +121,16 @@ func (e *Env) approveGroup() *cobra.Command {
 	gf.df.bind(sign.Flags(), flagsDoc)
 	nameFlag(sign, &gf.name)
 	sign.Flags().BoolVar(&gf.all, "all", false, "every pending item that matches --class, --device and --fleet")
-	sign.Flags().StringVar(&gf.class, "class", "", "with --all: config or command")
+	sign.Flags().StringVar(&gf.class, "class", "", "with --all: config, command or release")
 	sign.Flags().StringVar(&gf.device, "device", "", "with --all: device `name or id`")
 	sign.Flags().StringVar(&gf.fleet, "fleet", "", "with --all: fleet `name or id`")
 	sign.Flags().StringVar(&gf.kid, "kid", "", "signer key to sign with (default: the only one here)")
 	sign.Flags().StringVar(&gf.delegation, "delegation", "", "sign as the delegate of delegation `ID`")
-	sign.Flags().DurationVar(&gf.ttl, "ttl", 0, "approval lifetime (default 30m for commands, 168h for config)")
+	sign.Flags().DurationVar(&gf.ttl, "ttl", 0, "approval lifetime (default 30m for commands, 168h for config, 720h for releases)")
 	sign.Flags().StringVar(&gf.policy, "policy", "", "also refuse what policy `FILE` does not allow")
 	sign.Flags().BoolVar(&gf.yes, "yes", false, "do not ask (only with --policy)")
 	sign.Flags().StringVar(&gf.out, "out", "", "proposal `FILE` when the threshold is above 1")
-	enum(sign, "class", core.ClassConfig, core.ClassCommand)
+	enum(sign, "class", approveClasses...)
 
 	var subDF docFlags
 	submit := &cobra.Command{
@@ -173,16 +178,32 @@ func (e *Env) approveGroup() *cobra.Command {
 	}
 	stf.bind(status)
 
-	g := group("approve", "approve pending config and command items with your keys", approveLong,
+	var wdf ctlReadFlags
+	withdraw := &cobra.Command{
+		Use:   "withdraw ITEM [--name NAME]",
+		Short: "withdraw a pending item so it is never approved or sent",
+		Long: lines("Shows the item as the API reports it and asks you to type its id. A withdrawn item is",
+			"final: it cannot be approved, it is never sent, and an approval uploaded later skips it.",
+			"Nothing happens on the device. Needs the right to change what the device runs."),
+		Example: "  admrl approve withdraw 0c5e4b1a-1f2d-4e5f-8a9b-0c1d2e3f4a5b",
+		Args:    posArgs(1, 1, "item"),
+		RunE:    func(cmd *cobra.Command, a []string) error { return e.approveWithdraw(cmd.Context(), keys, &wdf, a[0]) },
+	}
+	wdf.df.bind(withdraw.Flags(), flagsDoc)
+	nameFlag(withdraw, &wdf.name)
+
+	g := group("approve", "approve pending config, command and release items with your keys", approveLong,
 		lines("  admrl approve list",
 			"  admrl approve show 0c5e4b1a-1f2d-4e5f-8a9b-0c1d2e3f4a5b",
 			"  admrl approve sign --all --class command",
-			"  admrl approve watch --policy ci-policy.json"), list, show, sign, submit, watch, status)
+			"  admrl approve watch --policy ci-policy.json"), list, show, sign, submit, watch, status, withdraw)
 	g.PersistentFlags().StringVar(&keys, "keys", "", "keys `DIR` (default $ADMRL_CONTROL_KEYS, then ~/.admrl-control)")
 	return g
 }
 
-var itemStates = []string{"pending", "approved", "sent", "failed", "expired", "superseded"}
+var approveClasses = []string{core.ClassConfig, core.ClassCommand, core.ClassRelease}
+
+var itemStates = []string{"pending", "approved", "sent", "failed", "expired", "superseded", "withdrawn"}
 
 type approveListFlags struct {
 	df                                docFlags
@@ -490,8 +511,11 @@ func (a *approver) refuse(ci *checkedItem) string {
 			return fmt.Sprintf("refused: delegation %s does not allow it (%v); a device would refuse it too", a.deleg.ID, err)
 		}
 	}
+	if r := a.floorRefusal(ci); r != "" {
+		return r
+	}
 	if a.policy != nil {
-		if r := a.policy.allow(ci); r != "" {
+		if r := a.policy.allow(ci, now); r != "" {
 			return "refused by " + r
 		}
 	}
@@ -504,7 +528,7 @@ func (a *approver) check(ctx context.Context, id string) (*checkedItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	return checkItem(v, a.ctl), nil
+	return checkItemAt(v, a.ctl, a.c.BaseURL), nil
 }
 
 // leafRef is one leaf as signed: enough to build and verify its header.
@@ -591,8 +615,8 @@ func refOf(ci *checkedItem) leafRef {
 // ---- list, show, status ----
 
 func (e *Env) approveList(ctx context.Context, keysFlag string, f *approveListFlags) error {
-	if f.class != "" && f.class != core.ClassConfig && f.class != core.ClassCommand {
-		return usageErr("--class %q: use config or command", f.class)
+	if f.class != "" && !slices.Contains(approveClasses, f.class) {
+		return usageErr("--class %q: use config, command or release", f.class)
 	}
 	if !slices.Contains(itemStates, f.state) {
 		return usageErr("--state %q: use %s", f.state, strings.Join(itemStates, ", "))
@@ -675,7 +699,7 @@ func (e *Env) approveShow(ctx context.Context, keysFlag string, f *ctlReadFlags,
 	if err != nil {
 		return err
 	}
-	ci := checkItem(v, ctl)
+	ci := checkItemAt(v, ctl, c.BaseURL)
 	var earlier []string
 	if ci.ok() && v.Kind == kindBundle {
 		earlier = e.earlierBundle(ctx, c, lc, ci)
@@ -735,7 +759,7 @@ func (e *Env) earlierBundle(ctx context.Context, c *api.Client, lc *localChain, 
 	if err != nil {
 		return []string{head + ", not compared: " + err.Error()}
 	}
-	old := checkItem(v, ctl)
+	old := checkItemAt(v, ctl, c.BaseURL)
 	if len(old.problems) > 0 || old.refusal != "" {
 		return []string{head + ", not compared: its bytes do not check out"}
 	}
@@ -853,7 +877,7 @@ func (e *Env) approveStatus(ctx context.Context, keysFlag string, f *ctlReadFlag
 	var v pendingView
 	err = ctlDo(ctx, c, http.MethodGet, pendingPath(ctl)+"/"+url.PathEscape(id), nil, nil, &v)
 	if err == nil {
-		v.Bytes = nil
+		v.Bytes, v.Release = nil, nil
 		if f.json {
 			return writeJSON(e.stdout, v)
 		}
@@ -861,6 +885,9 @@ func (e *Env) approveStatus(ctx context.Context, keysFlag string, f *ctlReadFlag
 		row := func(k, val string) { writeRow(w, k, val) }
 		fmt.Fprintf(w, "Item %s (as the API reports it)\n", inert(v.ID))
 		row("state", v.State)
+		if v.State == "withdrawn" {
+			row("withdrawn", "final: it is never approved or sent; nothing was done on the device")
+		}
 		row("device", v.DeviceID)
 		row("class", v.Class+" / "+v.SubjectClass)
 		row("mode", v.Mode)
@@ -912,6 +939,79 @@ func (e *Env) approveStatus(ctx context.Context, keysFlag string, f *ctlReadFlag
 		rows = append(rows, dashed(inertAll([]string{it.ItemID, it.DeviceID, it.SubjectClass, fmt.Sprintf("%d", it.LeafIndex), strconv.FormatBool(it.Used)})))
 	}
 	return ui.Table(w, 2, rows, nil)
+}
+
+// ---- withdraw ----
+
+// withdrawnStates are final: nothing is left to withdraw.
+var withdrawnStates = []string{"sent", "failed", "expired", "superseded", "withdrawn"}
+
+// approveWithdraw withdraws a pending item (C-D25) after a typed
+// confirmation of its id.
+func (e *Env) approveWithdraw(ctx context.Context, keysFlag string, f *ctlReadFlags, id string) error {
+	if !uuidRe.MatchString(id) {
+		return usageErr("%q is not an item id", id)
+	}
+	c, _, ctl, err := e.controlSetup(&f.df, keysFlag, f.name)
+	if err != nil {
+		return err
+	}
+	v, err := getPending(ctx, c, ctl, id)
+	if err != nil {
+		return err
+	}
+	w := e.stdout
+	fmt.Fprintf(w, "Item %s (as the API reports it)\n", inert(v.ID))
+	writeRow(w, "state", v.State)
+	writeRow(w, "device", v.DeviceID)
+	writeRow(w, "fleet", v.FleetID)
+	writeRow(w, "class", v.Class+" / "+v.SubjectClass)
+	writeRow(w, "created", v.CreatedAt.UTC().Format(time.RFC3339))
+	if slices.Contains(withdrawnStates, v.State) {
+		return fmt.Errorf("item %s is %s: there is nothing to withdraw", id, inert(v.State))
+	}
+	fmt.Fprintf(w, "Withdrawing is final: the item is never approved or sent, and an approval uploaded later skips it. Nothing is done on the device.\n")
+	fmt.Fprint(e.stderr, "Type the item id to withdraw it: ")
+	ans, err := e.readLine(ctx)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(ans, id) {
+		return errors.New("not confirmed: nothing was withdrawn")
+	}
+	var out pendingView
+	err = ctlDo(ctx, c, http.MethodPost, pendingPath(ctl)+"/"+url.PathEscape(id)+"/withdraw", nil, nil, &out)
+	switch {
+	case api.IsStatus(err, http.StatusNotFound), api.IsStatus(err, http.StatusMethodNotAllowed):
+		return fmt.Errorf("withdraw item %s: not supported by this API (an older Admiral): nothing was withdrawn", id)
+	case api.IsStatus(err, http.StatusConflict):
+		return &exitErr{code: exitConflict, err: fmt.Errorf("withdraw item %s: the item changed state first (%v): run '%s approve status %s'", id, err, e.name(), id)}
+	case err != nil:
+		return approveAPIError(err, "withdraw item "+id)
+	case out.State != "withdrawn":
+		return fmt.Errorf("withdraw item %s: the API answered state %q, not withdrawn", id, inert(out.State))
+	}
+	fmt.Fprintf(w, "Item %s withdrawn: it will never be sent.\n", inert(id))
+	return nil
+}
+
+// readLine reads one answer line from stdin, or stops on ctx.
+func (e *Env) readLine(ctx context.Context) (string, error) {
+	ch := make(chan string, 1)
+	go func() {
+		s, _ := bufio.NewReader(e.stdin).ReadString('\n')
+		ch <- strings.TrimSpace(s)
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(e.stderr)
+		return "", ctx.Err()
+	case s := <-ch:
+		if s == "" {
+			fmt.Fprintln(e.stderr)
+		}
+		return s, nil
+	}
 }
 
 // ---- sign ----
@@ -1056,6 +1156,9 @@ func (e *Env) signBatches(ctx context.Context, a *approver, byClass map[string][
 			if err != nil {
 				return files, err
 			}
+			if err := recordReleases(a.keys, a.ctl, e.now(), chunk); err != nil {
+				return files, err // never let a release leave without raising the floor
+			}
 			if proposals {
 				p, err := e.writeApprovalProposal(a, stmt, sigs, refs, chunk, out(chunk[0]))
 				if err != nil {
@@ -1121,22 +1224,12 @@ func (e *Env) uploadAndReport(ctx context.Context, a *approver, class string, st
 // confirmYes asks for a typed yes on stderr.
 func (e *Env) confirmYes(ctx context.Context) error {
 	fmt.Fprint(e.stderr, "Type yes to sign: ")
-	ch := make(chan string, 1)
-	go func() {
-		s, _ := bufio.NewReader(e.stdin).ReadString('\n')
-		ch <- strings.TrimSpace(s)
-	}()
-	select {
-	case <-ctx.Done():
-		fmt.Fprintln(e.stderr)
-		return ctx.Err()
-	case s := <-ch:
-		if s != "yes" {
-			if s == "" {
-				fmt.Fprintln(e.stderr)
-			}
-			return errors.New("not confirmed: nothing was signed")
-		}
+	s, err := e.readLine(ctx)
+	if err != nil {
+		return err
+	}
+	if s != "yes" {
+		return errors.New("not confirmed: nothing was signed")
 	}
 	return nil
 }
@@ -1171,7 +1264,10 @@ func (e *Env) writeApprovalProposal(a *approver, stmt []byte, sigs []sigverify.S
 
 // proposalSetup reads an approval proposal and checks it against this
 // machine's verified chain: same key set, same version, newest version.
-func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path string) (*controlProposal, *approver, error) {
+// adopt lets a machine without a chain take the API's first copy (a
+// signer, who is told to compare its fingerprint); without adopt such a
+// machine is refused.
+func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path string, adopt bool) (*controlProposal, *approver, error) {
 	cp, err := readProposal(path)
 	if err != nil {
 		return nil, nil, err
@@ -1191,9 +1287,15 @@ func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path st
 	if err != nil {
 		return nil, nil, err
 	}
-	lc, err := e.syncChain(ctx, c, keys, ctl, true)
+	lc, err := e.syncChain(ctx, c, keys, ctl, adopt)
 	if err != nil {
 		return nil, nil, err
+	}
+	if lc.set == nil && !adopt {
+		_, name := splitControl(ctl)
+		return nil, nil, fmt.Errorf("this machine holds no verified chain of key set %s, so it cannot check the proposal's signatures: nothing was uploaded. "+
+			"Establish the chain with '%s control verify --name %s' (it takes the API's chain once and prints its fingerprint: compare it with a signer who holds the chain), then submit again",
+			name, e.name(), name)
 	}
 	if lc.set == nil {
 		return nil, nil, noKeySet(ctl)
@@ -1212,7 +1314,7 @@ func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path st
 }
 
 func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *approveSignFlags, path string) error {
-	cp, a, err := e.proposalSetup(ctx, &f.df, keysFlag, path)
+	cp, a, err := e.proposalSetup(ctx, &f.df, keysFlag, path, true)
 	if err != nil {
 		return err
 	}
@@ -1233,11 +1335,13 @@ func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *appro
 	// The statement signs every leaf: one item that does not check out
 	// means nothing is signed.
 	var bad []string
+	var checked []*checkedItem
 	for _, it := range cp.p.Items {
 		ci, err := a.check(ctx, it.ID)
 		if err != nil {
 			return err
 		}
+		checked = append(checked, ci)
 		fmt.Fprint(e.stdout, itemText(ci))
 		var why []string
 		if r := a.refuse(ci); r != "" {
@@ -1275,6 +1379,9 @@ func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *appro
 	if err != nil {
 		return err
 	}
+	if err := recordReleases(a.keys, a.ctl, e.now(), checked); err != nil {
+		return err
+	}
 	after, ready := cp.sigState()
 	if !changed {
 		fmt.Fprintf(e.stdout, "Already signed by %s; %s unchanged.\n", a.key.KID(), path)
@@ -1293,7 +1400,7 @@ func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *appro
 }
 
 func (e *Env) approveSubmit(ctx context.Context, keysFlag string, df *docFlags, path string) error {
-	cp, a, err := e.proposalSetup(ctx, df, keysFlag, path)
+	cp, a, err := e.proposalSetup(ctx, df, keysFlag, path, false)
 	if err != nil {
 		return err
 	}
@@ -1320,6 +1427,11 @@ type watcher struct {
 	policy   *approvePolicy
 	seen     map[string]bool // decided in this run: signed, refused or gone
 	reloaded map[string]bool // journaled items uploaded again in this run
+	// first is when this run first listed a release (by content hash), the
+	// start of the policy's min_age; waiting holds the items whose wait
+	// was logged. A restart starts the wait again: it only ever gets longer.
+	first   map[string]time.Time
+	waiting map[string]bool
 }
 
 func (e *Env) approveWatch(ctx context.Context, keysFlag string, f *approveWatchFlags) error {
@@ -1346,7 +1458,7 @@ func (e *Env) approveWatch(ctx context.Context, keysFlag string, f *approveWatch
 		return err
 	}
 	defer j.close()
-	w := &watcher{e: e, a: a, j: j, policy: pol, seen: map[string]bool{}, reloaded: map[string]bool{}}
+	w := &watcher{e: e, a: a, j: j, policy: pol, seen: map[string]bool{}, reloaded: map[string]bool{}, first: map[string]time.Time{}, waiting: map[string]bool{}}
 	fmt.Fprintf(e.stderr, "%s: watching %s every %s as %s\n", e.name(), a.ctl, f.interval, a.role())
 	fails := 0
 	for polls := 1; ; polls++ {
@@ -1423,9 +1535,18 @@ func (w *watcher) poll(ctx context.Context) error {
 			}
 			continue
 		}
-		if !w.seen[v.ID] {
-			fresh = append(fresh, v)
+		if w.seen[v.ID] {
+			continue
 		}
+		if _, wait := w.releaseWait(v, now); wait > 0 {
+			if !w.waiting[v.ID] {
+				w.waiting[v.ID] = true
+				w.log(v, fmt.Sprintf("waits until %s: policy rule \"release.min_age\" (%s from when this watcher first saw the release)",
+					now.Add(wait).UTC().Format(time.RFC3339), w.policy.Release.minAge))
+			}
+			continue // not decided: looked at again next round
+		}
+		fresh = append(fresh, v)
 	}
 	for en, vs := range again {
 		if err := w.uploadAgain(ctx, en, vs); err != nil {
@@ -1450,6 +1571,7 @@ func (w *watcher) poll(ctx context.Context) error {
 			w.log(v, "withheld: "+v.Withheld+" (cannot be approved here)")
 			continue
 		}
+		first, _ := w.releaseWait(v, now)
 		ci, err := a.check(ctx, v.ID)
 		if api.IsStatus(err, http.StatusNotFound) {
 			w.seen[v.ID] = true // gone since the list
@@ -1458,6 +1580,7 @@ func (w *watcher) poll(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		ci.seen = first
 		if r := a.refuse(ci); r != "" {
 			w.seen[v.ID] = true
 			w.log(ci.v, r)
@@ -1478,12 +1601,34 @@ func (w *watcher) poll(ctx context.Context) error {
 // stay as small as the pending list.
 func (w *watcher) keep(items []pendingView) {
 	listed := make(map[string]bool, len(items))
+	contents := map[string]bool{}
+	now := w.e.now()
 	for _, v := range items {
 		listed[v.ID] = true
+		if v.Class == core.ClassRelease {
+			contents[v.ContentHash] = true
+			if _, ok := w.first[v.ContentHash]; !ok {
+				w.first[v.ContentHash] = now
+			}
+		}
 	}
-	for _, m := range []map[string]bool{w.seen, w.reloaded} {
+	for _, m := range []map[string]bool{w.seen, w.reloaded, w.waiting} {
 		maps.DeleteFunc(m, func(id string, _ bool) bool { return !listed[id] })
 	}
+	maps.DeleteFunc(w.first, func(h string, _ time.Time) bool { return !contents[h] })
+}
+
+// releaseWait is when this run first listed release item v and how long
+// it still waits under the policy's min_age (0: no wait).
+func (w *watcher) releaseWait(v *pendingView, now time.Time) (time.Time, time.Duration) {
+	first, ok := w.first[v.ContentHash]
+	if v.Class != core.ClassRelease || !ok {
+		return time.Time{}, 0
+	}
+	if r := w.policy.Release; r != nil && r.minAge > 0 {
+		return first, max(0, first.Add(r.minAge).Sub(now))
+	}
+	return first, 0
 }
 
 // signBatch signs one statement, journals it (synced) and uploads it.
@@ -1499,6 +1644,9 @@ func (w *watcher) signBatch(ctx context.Context, class string, cis []*checkedIte
 	}
 	sigs, err := core.SignApproval(stmt, a.key)
 	if err != nil {
+		return err
+	}
+	if err := recordReleases(a.keys, a.ctl, w.e.now(), cis); err != nil {
 		return err
 	}
 	en := journalOf(a, w.e.now(), class, stmt, sigs, refs)

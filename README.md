@@ -72,12 +72,13 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl control verify [--name NAME] [--json]` | what each device of the following fleets reports, compared with the local verified chain; exits 1 when a device reports another key set or organisation (organisation admin) |
 | `admrl control follow FLEET [--name NAME]`<br>`admrl control unfollow FLEET` | make a fleet follow a key set, or stop (devices keep what they pinned) |
 | `admrl control export [--name NAME] --out FILE` | write the verified chain as the device file (`admrl org-control enrol FILE` on the device, or the installer's `preload/org-control.cbor`) and print its fingerprint |
-| `admrl approve list [--name NAME] [--class config\|command] [--device D] [--fleet F] [--state S] [--json]` | the items waiting for approval (default state `pending`), as the API reports them (see "Approving pending items") |
+| `admrl approve list [--name NAME] [--class config\|command\|release] [--device D] [--fleet F] [--state S] [--json]` | the items waiting for approval (default state `pending`; also `approved`, `sent`, `failed`, `expired`, `superseded`, `withdrawn`), as the API reports them (see "Approving pending items") |
 | `admrl approve show ITEM [--name NAME] [--full] [--json]` | fetch an item's bytes, recompute its content hash and leaf, decode it and say what it does; a difference from the API's description is a MISMATCH (exit 1). `--full` adds the complete decoded message (with `--json`: field `decoded`) |
 | `admrl approve sign ITEM...\|--all [--name NAME] [--class C] [--device D] [--fleet F] [--kid KID] [--delegation ID] [--ttl D] [--policy FILE [--yes]] [--out FILE]` | check items, ask once, sign one approval per class: a delegate or a threshold-1 signer uploads at once, a higher threshold writes an approval proposal |
-| `admrl approve sign PROPOSAL [--kid KID]`<br>`admrl approve submit PROPOSAL` | check every item of an approval proposal against bytes fetched here and add this machine's signature; upload once the threshold is met (no `--name`: the proposal names its key set) |
+| `admrl approve sign PROPOSAL [--kid KID]`<br>`admrl approve submit PROPOSAL` | check every item of an approval proposal against bytes fetched here and add this machine's signature; upload once the threshold is met (no `--name`: the proposal names its key set). `submit` needs a verified chain on this machine and never takes the API's first copy: without one it says to run `admrl control verify --name NAME` |
 | `admrl approve watch --policy FILE [--name NAME] [--kid KID] [--delegation ID] [--interval D]` | the unattended signer: signs what the policy allows, logs one line per item, retries API errors, exits 1 on a key set fork or a key problem |
-| `admrl approve status ITEM\|APPROVAL [--json]` | what became of an item (approved, sent, failed with the device's error, superseded, expired) or an approval and its items |
+| `admrl approve status ITEM\|APPROVAL [--json]` | what became of an item (approved, sent, failed with the device's error, superseded, expired, withdrawn) or an approval and its items |
+| `admrl approve withdraw ITEM [--name NAME]` | withdraw a pending item after you type its id: final, it is never approved or sent and an approval uploaded later skips it; nothing happens on the device. An API without the route says so and nothing changes |
 
 ### Help, completion and colour
 
@@ -138,6 +139,7 @@ environment). JSON and YAML output, and the data streams of `exec`, `shell` and
 | 3 | conflict: a document changed since you fetched it |
 | 5 | held for organisation approval and not signed here (see "When a fleet is under customer-held control") |
 | 6 | held, signed here; the key set needs more signatures (a proposal was written) |
+| 7 | the device refused the organisation approval its message carried: a document write (`edit`, `apply`, `move`, `override`) was stored but the device does not run it, or a command was not done; the reason is explained |
 | 130 | interrupted with Ctrl-C (nothing is printed) |
 | `exec`, `shell`, `dev run` | the command's own code; `128+N` if killed by signal N; `127` no shell in the container; `125` the session itself failed |
 | `dev` | `3` device busy, `4` session expired |
@@ -463,10 +465,11 @@ local chain, and says when it had no chain to check against.
 
 ### Approving pending items
 
-In a fleet that follows a key set, Admiral holds each config change and command
-for a device as a pending item until your keys approve it (in `enforce` it is
-not sent before; in `observe` it is sent and the item records that nobody
-approved it). `admrl approve` signs approvals over the exact content.
+In a fleet that follows a key set, Admiral holds each config change, command
+and release (agent or OS update) for a device as a pending item until your keys
+approve it (in `enforce` it is not sent before; in `observe` it is sent and the
+item records that nobody approved it). `admrl approve` signs approvals over the
+exact content.
 
 ```sh
 admrl approve list
@@ -493,14 +496,52 @@ the leaf is computed with `orgcontrol.Leaf`. Any difference from the API's
 `class`, `subject_class`, `kind`, `content_hash` or `leaf` is a MISMATCH and the
 item is never signed. Then: state pending and not expired, the delegation
 covers the class and the item's fleet (`Delegation.Covers`), the policy file
-allows it (with `--policy`). After signing, every item's approval header is
+allows it (with `--policy`); a release is not below this machine's sequence
+floor (below). After signing, every item's approval header is
 built and verified with `orgcontrol.Verify` against the local newest key set,
 and only what verifies is uploaded. The API's `untrusted_summary` is never
 printed as text (JSON carries it under that name).
 
+**Releases.** A release item's bytes are the signed release statement
+(`admiral.system-manifest/v1`, the agent's `Releases[i].Manifest`); its subject
+class is the statement's component (`initram` for the agent, `system` for the
+OS) and its subject the device's update subject. The API serves the signed
+release beside the bytes (field `release`: `manifest`, `signature`, `key_id`,
+`signatures`, `log_proof`); its manifest must equal the bytes byte for byte,
+and only its signatures and log proof are used. The CLI verifies it as the
+agent's release gate does, in this order: size caps (statement 1 MiB, 16
+signatures, 64 KiB of signatures and proof); Admiral's signatures under purpose
+`release` (the tagged list plus the legacy Ed25519 signature of `key_id`, the
+ratchet of every trust entry applied); the release log proof against the
+witness entries when the trust set holds one; the schema. The release keys are
+compiled into this admrl (admiral-init's `board_keys.json` and
+`board_keys_staging.json`, custom-board signers excluded) and chosen by the API
+URL: `api.admrl.co` uses the production keys, `api-stg.admrl.co` the staging
+keys plus the production keys (as a staging agent does). Any other API is
+refused ("cannot tell which release keys its devices trust"). Keys the API
+serves are never used. A statement that fails any step is never signed, with or
+without `--yes` or a policy; the agent would install some of these in `observe`,
+the CLI does not. The outline shows component, version, sequence, target,
+architecture, board file, media and file hashes, the signers that verified with
+their roles and the release log index.
+
+**Sequence floor.** Signing a release appends `{"fleet", "component",
+"sequence", "at"}` to `<keys>/journal/<org>/<name>.release-floor` (0600,
+append-only, synced before the approval leaves). A release whose sequence is
+below the highest this machine signed for that component and fleet is refused
+in `sign`, `watch`, proposal signing and the held path. Delete the file
+knowingly to allow a downgrade.
+
+**Withdrawing.** `admrl approve withdraw ITEM` ends an item for good (state
+`withdrawn`): `watch` never sees it (it lists pending items only), a journaled
+statement is not uploaded again for it, and an approval uploaded later skips it.
+
 **What is shown.** The rows of `show` and `sign` are an outline: they name
-what acts on the device but leave out detail such as environment values,
-mount options and the device policy. `admrl approve show ITEM --full` prints
+what acts on the device but leave out detail such as mount options and the
+device policy. Environment variables are listed by name with a fingerprint of
+the value, `NAME(1a2b3c4d)`: the first 8 hex of sha256 over the name, a zero
+byte and the value, so a changed value shows in the earlier-bundle diff while
+the value is not printed. `admrl approve show ITEM --full` prints
 the complete message as decoded here (indented JSON of the admrl-core value;
 for `board.try` the decoded board artifact), which is everything the
 approval covers; bundle secret content is not part of it. Every value that
@@ -511,8 +552,11 @@ characters) or a byte of invalid UTF-8 is shown as a Go escape such as
 terminal. JSON output is escaped by JSON itself.
 
 **Lifetimes.** One statement per class: commands 30 minutes by default, config
-7 days; `--ttl` or the policy's `lifetime` changes it, never above the class
-maximum (1 hour, 30 days). A delegate's approval also ends with its delegation.
+7 days, releases 30 days; `--ttl` or the policy's `lifetime` changes it, never
+above the class maximum (1 hour, 30 days, 1 year). A delegate's approval also
+ends with its delegation. 30 days for a release covers a staged rollout and
+devices that come online late, and a release that should no longer be
+installed stops being installable within a month.
 
 **Threshold above 1.** `sign` writes an approval proposal (the proposal file
 above with `kind` `approval`, signed by the first signer); each other signer runs
@@ -530,7 +574,8 @@ FILE`. Extra fields of an approval proposal:
 **`watch`** polls every `--interval` (default 15s; one list request per
 poll when nothing is new), signs as a delegate or the signer of a threshold-1
 key set, and logs one line per item: `signed`, `refused by policy rule "..."`,
-`withheld`, `MISMATCH`, `uploaded again`. API errors (5xx, 429, network) are
+`withheld`, `MISMATCH`, `uploaded again`, `waits until ...` (a release under
+`release.min_age`). API errors (5xx, 429, network) are
 retried with backoff up to 5 minutes; a key set history that does not follow
 the local chain, a revoked or expired delegation, or a key, permission or
 journal problem exits 1. Each refused item is logged once per run.
@@ -567,6 +612,12 @@ by default):
   "command": {
     "operations": {"device.control": ["reboot"], "container": ["restart", "start", "stop"]},
     "lifetime": "15m"
+  },
+  "release": {
+    "components": ["initram", "system"],
+    "targets": ["jetson-orin", "x86-64"],
+    "min_age": "24h",
+    "lifetime": "720h"
   }
 }
 ```
@@ -583,7 +634,11 @@ by default):
 | `config.allow_access_grants` | access granted through configuration: SSH keys and support access, remote support, EdgeWire targets and services; false refuses them |
 | `config.allow_nfs` | NFS mounts of a container configuration: the export is read from the network when the workload runs, so its content is not part of what is approved; false refuses them |
 | `command.operations` | per subject class the operations allowed, lower case (`reboot`, `restart`, `delete`, ...), or `["*"]`; a subject class not listed is refused. `exit` cannot be listed: a device exit is signed by a person with `approve sign`. Absent `command`: no command is allowed |
-| `config.lifetime`, `command.lifetime` | the statement lifetime (Go duration) |
+| `release` | absent: no release item is allowed. Signatures and the log proof are not a policy choice: a release that does not verify is never signed |
+| `release.components` | the components allowed (`initram`, `system`) |
+| `release.targets` | a statement that names a target must name a listed one (`["*"]`: any); a statement without a target (the agent) needs none. The statement carries no channel, so channels cannot be chosen here |
+| `release.min_age` | `watch` signs a release only once it has listed it for this long (Go duration), counted from the first poll of this run that saw it: a restart starts the wait again, so it only gets longer. `approve sign --policy` refuses a release under a `min_age` |
+| `config.lifetime`, `command.lifetime`, `release.lifetime` | the statement lifetime (Go duration) |
 
 Every refusal names its rule, for example `refused by policy rule
 "command.operations": operation "shutdown" of device.control is not allowed`.
@@ -611,11 +666,34 @@ for devices waiting for approval) is never reported as done. In the same run:
   and class and `admrl approve sign ITEM --name NAME`, and exits 5.
 
 A configuration change is rendered by Admiral, so it cannot be compared with
-the command: the outline and the earlier-bundle comparison are the check.
+the command: the outline and the earlier-bundle comparison are the check. A
+rollout of an update (`initram_update`, `system_update`, ...) holds release
+items: the class and, for `initram_update`, the component are compared; the
+release itself is checked against Admiral's signatures as `approve sign` does.
+
+**When the device refuses the approval.** A document write (`edit`, `apply`,
+`move`, `override`) whose push the device refused is answered by the API with
+`X-Admrl-Push: failed` and `X-Admrl-Push-Refused: <reason>`. The CLI reports
+the write as stored, says that the device refused the organisation approval and
+does not run the change, explains the reason and exits 7. A command answered
+with 409 `device_refused_approval` is explained the same way (exit 7). Reasons:
+
+| Reason | Meaning |
+|---|---|
+| `superseded` | the device already applied a configuration approved after this one; approve the newest item again |
+| `replayed` | the device had already used this approval for this exact command; approve the command again to run it once more |
+| `expired` | the approval had expired when the device checked it (or the device's clock is ahead) |
+| `scope` | the delegation does not cover the device's fleet as the device knows it |
+| `approval_required` | the device enforces your key set and the message carried no approval it could use |
+| `replay_full` | the device's record of used command approvals is full; new commands are taken as older approvals expire |
+| `replay_store` | the device cannot write its record of used command approvals |
+| `control_action` | the configuration carries a control action, which a configuration approval never covers |
+
+Other reasons are printed as the device gave them.
 
 | Flag | |
 |---|---|
-| `--yes` | do not ask when the held message matched the request (a configuration also needs `--yes-config`) |
+| `--yes` | do not ask when the held message matched the request (a configuration or a release also needs `--yes-config`) |
 | `--no-sign` | never sign here; report the item (exit 5) |
 | `--keys DIR` | the keys directory (default `ADMRL_CONTROL_KEYS`, then `~/.admrl-control`) |
 | `--approval-out FILE` | the proposal file when more signatures are needed |

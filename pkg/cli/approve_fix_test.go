@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -140,17 +141,17 @@ func TestApproveShowFull(t *testing.T) {
 	af := newApproveFake(t)
 	a := newMachine(t)
 	keySet(t, 1, a)
-	bundleWith := func(env string) []byte {
+	bundleWith := func(env, opt string) []byte {
 		view, err := desired.ApprovalView(mustCBOR(t, &desired.Bundle{Services: &container.ServiceSet{ConfigurationName: "shop", Version: 1,
 			Services: []container.Service{{Name: "web", Image: "ghcr.io/acme/web:1", Environment: map[string]string{"MODE": env},
-				Mounts: []container.Mount{{Type: "bind", Source: "/data", Destination: "/srv", Options: []string{"rbind-opt-q7"}}}}}}}))
+				Mounts: []container.Mount{{Type: "bind", Source: "/data", Destination: "/srv", Options: []string{opt}}}}}}}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return view
 	}
-	old := af.add("config", "desired", kindBundle, bundleWith("env-value-old"), testDevice)
-	bun := af.add("config", "desired", kindBundle, bundleWith("env-value-x9"), testDevice)
+	old := af.add("config", "desired", kindBundle, bundleWith("env-value-x9", "rbind-opt-old"), testDevice)
+	bun := af.add("config", "desired", kindBundle, bundleWith("env-value-x9", "rbind-opt-q7"), testDevice)
 	cfg := af.add("config", "container", kindBody, mustCBOR(t, &container.ContainerMessage{Configuration: &container.Configuration{
 		ConfigurationName: "app", Image: "ghcr.io/acme/app:1", Environment: map[string]string{"K": "env-value-y8"},
 		NFSMounts: []container.NFSMount{{Server: "nas", Path: "/x", Destination: "/mnt", Options: []string{"nolock-opt-z6"}}}}}), testDevice)
@@ -221,7 +222,7 @@ func TestApprovePolicyModule(t *testing.T) {
 		if !tc.ci.ok() {
 			t.Fatalf("%s: %v %s", tc.name, tc.ci.problems, tc.ci.refusal)
 		}
-		got := tc.p.allow(tc.ci)
+		got := tc.p.allow(tc.ci, time.Now())
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
@@ -240,10 +241,10 @@ func TestApprovePolicyNFS(t *testing.T) {
 	pol := func(allow string) *approvePolicy {
 		return testPolicy(t, `{"schema":"admiral.approve-policy/v1","fleets":["*"],"max_batch":1,"config":{"subject_classes":["container"],"images":["*"]`+allow+`}}`)
 	}
-	if r := pol("").allow(ci); !strings.Contains(r, `"config.allow_nfs"`) || !strings.Contains(r, "nas:/x") {
+	if r := pol("").allow(ci, time.Now()); !strings.Contains(r, `"config.allow_nfs"`) || !strings.Contains(r, "nas:/x") {
 		t.Errorf("refusal %q", r)
 	}
-	if r := pol(`,"allow_nfs":true`).allow(ci); r != "" {
+	if r := pol(`,"allow_nfs":true`).allow(ci, time.Now()); r != "" {
 		t.Errorf("allowed policy refused: %s", r)
 	}
 }

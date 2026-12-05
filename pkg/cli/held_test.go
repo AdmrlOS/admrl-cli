@@ -173,12 +173,16 @@ func TestHeldGateRefusals(t *testing.T) {
 	for code, want := range map[string]string{
 		"pending_queue_full":         "queue of items waiting for approval is full",
 		"approval_check_unavailable": "approval check is unavailable",
-		"device_refused_approval":    "the device refused the organisation approval it was sent with (stale key set)",
+		"device_refused_approval":    "nothing was done: the device refused the organisation approval it was sent with: stale key set",
 	} {
 		d.json("POST /v1/devices/"+testDevice+"/rollback", 503, map[string]any{"success": false, "msg": "x",
 			"data": map[string]any{"error_code": code, "reason": "stale key set"}})
 		c, _, e := cli(t, "rollback", "device", testDevice, "system", "--to", "1", "--yes")
-		if c != 1 || !strings.Contains(e, want) {
+		wantCode := 1
+		if code == "device_refused_approval" {
+			wantCode = exitRefused
+		}
+		if c != wantCode || !strings.Contains(e, want) {
 			t.Errorf("%s: %d %s", code, c, e)
 		}
 	}
@@ -379,6 +383,7 @@ func TestHeldProposalTwoOfThree(t *testing.T) {
 	af := newApproveFake(t)
 	a, b, c := newMachine(t), newMachine(t), newMachine(t)
 	files := keySet(t, 2, a, b, c)
+	c.ok("verify") // the submitter needs a verified chain
 	t.Chdir(t.TempDir())
 	v := af.add("command", "device.control", kindBody, rollbackCBOR(t, device.OperationRollback, "rootfs", "2.3.1"), testDevice)
 	af.holdOn("POST /v1/devices/"+testDevice+"/rollback", v.ID, "command")

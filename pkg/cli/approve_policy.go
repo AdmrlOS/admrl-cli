@@ -19,6 +19,10 @@ const (
 	maxPolicySize       = 64 << 10
 	defaultCommandTTL   = 30 * time.Minute
 	defaultConfigTTL    = 7 * 24 * time.Hour
+	// defaultReleaseTTL: long enough for a staged rollout and devices that
+	// come online late, short enough that a release Admiral withdraws stops
+	// being installable within a month (class maximum 1 year).
+	defaultReleaseTTL = 30 * 24 * time.Hour
 )
 
 // Subject classes per class, as the class table of the backend and agent
@@ -36,7 +40,22 @@ type approvePolicy struct {
 	MaxBatch int            `json:"max_batch"`
 	Config   *configPolicy  `json:"config,omitempty"`
 	Command  *commandPolicy `json:"command,omitempty"`
+	Release  *releasePolicy `json:"release,omitempty"`
 	ttl      map[string]time.Duration
+}
+
+// releasePolicy allows release statements that verified (signatures and log
+// proof are never a policy choice): by component and target, after min_age.
+type releasePolicy struct {
+	Components []string `json:"components"`
+	// Targets allows statements that name a target; ["*"] any. A statement
+	// without a target (the agent) needs no entry.
+	Targets []string `json:"targets,omitempty"`
+	// MinAge is how long 'approve watch' must have seen a release before it
+	// signs it; 'approve sign --policy' refuses a release under a min_age.
+	MinAge   string `json:"min_age,omitempty"`
+	Lifetime string `json:"lifetime,omitempty"`
+	minAge   time.Duration
 }
 
 type configPolicy struct {
@@ -57,6 +76,7 @@ type commandPolicy struct {
 }
 
 var (
+	componentRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	digestRe    = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 	sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -92,8 +112,8 @@ func parsePolicy(b []byte) (*approvePolicy, error) {
 			l[i] = strings.ToLower(l[i])
 		}
 	}
-	if p.Config == nil && p.Command == nil {
-		return nil, fmt.Errorf("neither config nor command is set: the policy allows nothing")
+	if p.Config == nil && p.Command == nil && p.Release == nil {
+		return nil, fmt.Errorf("none of config, command and release is set: the policy allows nothing")
 	}
 	p.ttl = map[string]time.Duration{}
 	var err error
@@ -147,6 +167,34 @@ func parsePolicy(b []byte) (*approvePolicy, error) {
 			return nil, err
 		}
 	}
+	if r := p.Release; r != nil {
+		if len(r.Components) == 0 {
+			return nil, fmt.Errorf("release.components is empty")
+		}
+		for _, c := range r.Components {
+			if !componentRe.MatchString(c) {
+				return nil, fmt.Errorf("release.components: %q is not a component name (initram, system)", c)
+			}
+		}
+		if err := wildcardAlone("release.targets", r.Targets); err != nil {
+			return nil, err
+		}
+		for _, t := range r.Targets {
+			if t == "" || strings.ContainsAny(t, " \t\n") {
+				return nil, fmt.Errorf("release.targets: %q is not a target", t)
+			}
+		}
+		if r.MinAge != "" {
+			d, err := time.ParseDuration(r.MinAge)
+			if err != nil || d < 0 {
+				return nil, fmt.Errorf("release.min_age %q: a duration of 0 or more", r.MinAge)
+			}
+			r.minAge = d
+		}
+		if p.ttl[core.ClassRelease], err = policyTTL("release.lifetime", r.Lifetime, core.ClassRelease, defaultReleaseTTL); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
@@ -197,7 +245,7 @@ func readPolicy(path string) (*approvePolicy, error) {
 
 // allow returns "" when the policy allows the checked item, else the
 // refusal naming the rule.
-func (p *approvePolicy) allow(ci *checkedItem) string {
+func (p *approvePolicy) allow(ci *checkedItem, now time.Time) string {
 	v := ci.v
 	rule := func(name, f string, a ...any) string {
 		return fmt.Sprintf("policy rule %q: %s", name, fmt.Sprintf(f, a...))
@@ -255,6 +303,28 @@ func (p *approvePolicy) allow(ci *checkedItem) string {
 		if !slices.Contains(ops, "*") && !slices.Contains(ops, ci.op) {
 			return rule("command.operations", "operation %q of %s is not allowed", ci.op, v.SubjectClass)
 		}
+	case core.ClassRelease:
+		r := p.Release
+		if r == nil {
+			return rule("release", "release items are not allowed")
+		}
+		if ci.release == nil {
+			return rule("release", "the release was not verified")
+		}
+		if !slices.Contains(r.Components, ci.release.component) {
+			return rule("release.components", "component %s is not allowed", ci.release.component)
+		}
+		if t := ci.release.target; t != "" && !slices.Contains(r.Targets, "*") && !slices.Contains(r.Targets, t) {
+			return rule("release.targets", "target %s is not allowed", t)
+		}
+		if r.minAge > 0 {
+			if ci.seen.IsZero() {
+				return rule("release.min_age", "%s: a release under this policy is signed by 'approve watch' once it has seen it that long", r.minAge)
+			}
+			if age := now.Sub(ci.seen); age < r.minAge {
+				return rule("release.min_age", "seen %s ago, needs %s", age.Truncate(time.Second), r.minAge)
+			}
+		}
 	default:
 		return rule("class", "class %s", v.Class)
 	}
@@ -306,8 +376,11 @@ func (p *approvePolicy) ttlFor(class string) time.Duration {
 }
 
 func defaultTTL(class string) time.Duration {
-	if class == core.ClassCommand {
+	switch class {
+	case core.ClassCommand:
 		return defaultCommandTTL
+	case core.ClassRelease:
+		return defaultReleaseTTL
 	}
 	return defaultConfigTTL
 }
