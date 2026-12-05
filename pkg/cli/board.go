@@ -50,6 +50,7 @@ type boardFlags struct {
 	buildFlags  // --api
 	df          docFlags
 	trustNew    bool
+	hf          *heldFlags // board try in the cloud
 }
 
 // folderConfig loads admiral.yaml for a board command and checks it has a
@@ -380,6 +381,13 @@ func (e *Env) boardTryCloud(ctx context.Context, f *boardFlags, cfg *build.Confi
 		if err == nil {
 			break
 		}
+		req := &heldReq{what: fmt.Sprintf("try board %s revision %d on device %s", f.board, rev, arg), device: id, match: matchBoardTry(f.board, rev, id)}
+		if ok, herr := e.held(ctx, c, f.hf, req, err); ok {
+			if herr != nil || f.hf.jsonOut() {
+				return herr
+			}
+			break // approved here: follow the trial boot
+		}
 		if !errors.As(err, &ae) || ae.Code != "board_artifact_pending" || time.Now().After(deadline) {
 			return docAPIError(err, "send the board try")
 		}
@@ -551,6 +559,7 @@ func (e *Env) boardGroup() *cobra.Command {
 		RunE:        func(cmd *cobra.Command, a []string) error { return e.boardTry(cmd, &f, argOr(a)) },
 	}
 	bind(try, true)
+	f.hf = bindHeld(try)
 	promote := &cobra.Command{
 		Use:         "promote <revision> [--board ID]",
 		Short:       "make a dev revision a normal one",

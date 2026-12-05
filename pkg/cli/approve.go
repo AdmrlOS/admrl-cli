@@ -666,7 +666,8 @@ func (e *Env) approveShow(ctx context.Context, keysFlag string, f *ctlReadFlags,
 	if err != nil {
 		return err
 	}
-	if _, err := e.syncChain(ctx, c, keys, ctl, false); err != nil {
+	lc, err := e.syncChain(ctx, c, keys, ctl, false)
+	if err != nil {
 		return err
 	}
 	v, err := getPending(ctx, c, ctl, id)
@@ -676,7 +677,7 @@ func (e *Env) approveShow(ctx context.Context, keysFlag string, f *ctlReadFlags,
 	ci := checkItem(v, ctl)
 	var earlier []string
 	if ci.ok() && v.Kind == kindBundle {
-		earlier = e.earlierBundle(ctx, c, ctl, ci)
+		earlier = e.earlierBundle(ctx, c, lc, ci)
 	}
 	if f.json {
 		out := struct {
@@ -708,8 +709,10 @@ func (e *Env) approveShow(ctx context.Context, keysFlag string, f *ctlReadFlags,
 }
 
 // earlierBundle compares the outline of a bundle item with the newest
-// approved or sent bundle item of the same device, checked the same way.
-func (e *Env) earlierBundle(ctx context.Context, c *api.Client, ctl string, ci *checkedItem) []string {
+// approved or sent bundle item of the same device, checked the same way,
+// and says whether that item's approval verifies against the local chain.
+func (e *Env) earlierBundle(ctx context.Context, c *api.Client, lc *localChain, ci *checkedItem) []string {
+	ctl := lc.ctl
 	var best *pendingView
 	for _, st := range []string{"sent", "approved"} {
 		items, _, err := listPending(ctx, c, ctl, url.Values{"device": {ci.v.DeviceID}, "state": {st}}, 1)
@@ -735,6 +738,7 @@ func (e *Env) earlierBundle(ctx context.Context, c *api.Client, ctl string, ci *
 	if len(old.problems) > 0 || old.refusal != "" {
 		return []string{head + ", not compared: its bytes do not check out"}
 	}
+	head += ", " + baselineVerdict(ctx, c, lc, old)
 	if old.content == ci.content {
 		return []string{head + ", the same content"}
 	}
@@ -753,6 +757,84 @@ func (e *Env) earlierBundle(ctx context.Context, c *api.Client, ctl string, ci *
 		out = append(out, fmt.Sprintf("  (the outline is the same but the content differs: '%s approve show %s --full' prints the complete message)", e.name(), ci.v.ID))
 	}
 	return out
+}
+
+// baselineVerdict says whether the approval of an earlier bundle item (its
+// statement, signatures and delegation as the API returns them) verifies
+// here with orgcontrol.Verify against the key set version it names in the
+// local verified chain. The inclusion path is rebuilt from the approval's
+// leaves, so it verifies only when the API lists every leaf of the tree.
+// Time windows are not applied: the approval is from the past.
+func baselineVerdict(ctx context.Context, c *api.Client, lc *localChain, old *checkedItem) string {
+	no := func(why string) string { return "approval not verified: " + why }
+	if old.v.ApprovalID == "" {
+		return no("the API names no approval for it")
+	}
+	var av approvalView
+	if err := ctlDo(ctx, c, http.MethodGet, setPath(lc.ctl)+"/approvals/"+url.PathEscape(old.v.ApprovalID), nil, nil, &av); err != nil {
+		return no("approval " + old.v.ApprovalID + " not read (" + err.Error() + ")")
+	}
+	if len(av.Statement) == 0 || len(av.Signatures) == 0 {
+		return no("the API does not return its statement and signatures")
+	}
+	st, err := core.ParseStatement(av.Statement)
+	if err != nil {
+		return no(err.Error())
+	}
+	if lc.set == nil || st.SetVersion < 1 || st.SetVersion > lc.set.Version {
+		return no(fmt.Sprintf("it names key set version %d, which this machine's verified chain does not hold", st.SetVersion))
+	}
+	set, err := core.ParseKeySet(lc.elems[st.SetVersion-1].Doc)
+	if err != nil {
+		return no(err.Error())
+	}
+	if av.TreeSize == 0 || av.TreeSize > core.MaxTreeLeaves {
+		return no(fmt.Sprintf("its tree size %d is out of range", av.TreeSize))
+	}
+	leaves := make([][32]byte, av.TreeSize)
+	seen := make([]bool, av.TreeSize)
+	idx, found, n := uint64(0), false, uint64(0)
+	for _, it := range av.Items {
+		l, err := hex32(it.Leaf)
+		if err != nil || it.LeafIndex >= av.TreeSize || seen[it.LeafIndex] {
+			return no("the API lists its leaves malformed")
+		}
+		leaves[it.LeafIndex], seen[it.LeafIndex] = l, true
+		n++
+		if strings.EqualFold(it.ItemID, old.v.ID) {
+			idx, found = it.LeafIndex, true
+		}
+	}
+	switch {
+	case n != av.TreeSize:
+		return no(fmt.Sprintf("the API returns %d of its %d leaves and no inclusion path", n, av.TreeSize))
+	case !found:
+		return no("the API does not list the item among the approval's leaves")
+	}
+	_, proofs, err := core.BuildTree(leaves)
+	if err != nil {
+		return no(err.Error())
+	}
+	var sd *core.SignedDelegation
+	if av.DelegationID != "" {
+		var dv delegationView
+		if err := ctlDo(ctx, c, http.MethodGet, setPath(lc.ctl)+"/delegations/"+url.PathEscape(av.DelegationID), nil, nil, &dv); err != nil {
+			return no("delegation " + av.DelegationID + " not read (" + err.Error() + ")")
+		}
+		if sd, err = parseSignedDelegation(dv.Delegation); err != nil {
+			return no(err.Error())
+		}
+	}
+	hdr, err := core.EncodeHeader(&core.Header{Statement: av.Statement, Signatures: av.Signatures, Delegation: sd,
+		LeafIndex: idx, TreeSize: av.TreeSize, Path: proofs[idx].Path})
+	if err == nil {
+		_, err = core.Verify(set, hdr, core.Query{DeviceID: old.v.DeviceID, FleetID: old.fleet, Class: old.v.Class,
+			SubjectClass: old.v.SubjectClass, ContentHash: old.content})
+	}
+	if err != nil {
+		return no(err.Error())
+	}
+	return fmt.Sprintf("approval verified (approval %s, key set version %d)", inert(av.ID), st.SetVersion)
 }
 
 func (e *Env) approveStatus(ctx context.Context, keysFlag string, f *ctlReadFlags, id string) error {
@@ -935,7 +1017,24 @@ func (e *Env) approveSign(ctx context.Context, keysFlag string, f *approveSignFl
 			return err
 		}
 	}
-	for _, cl := range classes {
+	if _, err := e.signBatches(ctx, a, byClass, ttls, proposals, func(*checkedItem) string { return f.out }, nil); err != nil {
+		return err
+	}
+	if deferred > 0 {
+		fmt.Fprintf(e.stdout, "%d items stay pending (policy max_batch %d): run again.\n", deferred, pol.MaxBatch)
+	}
+	return nil
+}
+
+// signBatches signs the items of each class in statements of at most
+// MaxTreeLeaves leaves. A delegate or a threshold-1 signer uploads each at
+// once (journaled first when j is set); with proposals each is written as an
+// approval proposal to out(first item of the batch), "" for the default
+// name. It returns the proposal files written.
+func (e *Env) signBatches(ctx context.Context, a *approver, byClass map[string][]*checkedItem, ttls map[string]time.Duration,
+	proposals bool, out func(*checkedItem) string, j *journal) ([]string, error) {
+	var files []string
+	for _, cl := range sortedKeys(byClass) {
 		all := byClass[cl]
 		for len(all) > 0 {
 			chunk := all[:min(len(all), core.MaxTreeLeaves)]
@@ -946,27 +1045,46 @@ func (e *Env) approveSign(ctx context.Context, keysFlag string, f *approveSignFl
 			}
 			stmt, err := a.statement(cl, refs, ttls[cl])
 			if err != nil {
-				return err
+				return files, err
 			}
 			sigs, err := core.SignApproval(stmt, a.key)
 			if err != nil {
-				return err
+				return files, err
 			}
 			if proposals {
-				if err := e.writeApprovalProposal(a, stmt, sigs, refs, chunk, f.out); err != nil {
-					return err
+				p, err := e.writeApprovalProposal(a, stmt, sigs, refs, chunk, out(chunk[0]))
+				if err != nil {
+					return files, err
 				}
+				files = append(files, p)
 				continue
 			}
+			if j != nil {
+				if err := j.add(journalOf(a, e.now(), cl, stmt, sigs, refs)); err != nil {
+					return files, err // never sign without a record
+				}
+			}
 			if err := e.uploadAndReport(ctx, a, cl, stmt, sigs, refs); err != nil {
-				return err
+				return files, err
 			}
 		}
 	}
-	if deferred > 0 {
-		fmt.Fprintf(e.stdout, "%d items stay pending (policy max_batch %d): run again.\n", deferred, pol.MaxBatch)
+	return files, nil
+}
+
+// journalOf is the journal entry of a signed statement over refs.
+func journalOf(a *approver, now time.Time, class string, stmt []byte, sigs []sigverify.Sig, refs []leafRef) *journalEntry {
+	st, _ := core.ParseStatement(stmt)
+	en := &journalEntry{V: 1, At: now.UTC(), Class: class, Statement: stmt, Signatures: sigs, TreeSize: uint64(len(refs)), // #nosec G115 -- at most MaxTreeLeaves
+		Expires: time.Unix(st.Expires, 0).UTC()}
+	if a.deleg != nil {
+		en.DelegationID = a.deleg.ID
 	}
-	return nil
+	for _, r := range refs {
+		en.Items = append(en.Items, journalItem{ID: r.ID, DeviceID: r.DeviceID, FleetID: r.FleetID, SubjectClass: r.SubjectClass,
+			ContentHash: hex.EncodeToString(r.Content[:]), LeafIndex: r.Index, Path: r.Path})
+	}
+	return en
 }
 
 func (e *Env) uploadAndReport(ctx context.Context, a *approver, class string, stmt []byte, sigs []sigverify.Sig, refs []leafRef) error {
@@ -1020,10 +1138,10 @@ func (e *Env) confirmYes(ctx context.Context) error {
 
 // ---- proposals ----
 
-func (e *Env) writeApprovalProposal(a *approver, stmt []byte, sigs []sigverify.Sig, refs []leafRef, items []*checkedItem, out string) error {
+func (e *Env) writeApprovalProposal(a *approver, stmt []byte, sigs []sigverify.Sig, refs []leafRef, items []*checkedItem, out string) (string, error) {
 	st, err := core.ParseStatement(stmt)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cp := &controlProposal{p: proposal{Schema: proposalSchema, Kind: proposalApproval, Document: stmt, Previous: a.lc.one(a.lc.set.Version), Signatures: sigs},
 		st: st, prev: &a.lc.elems[a.lc.set.Version-1], prevSet: a.lc.set}
@@ -1037,13 +1155,13 @@ func (e *Env) writeApprovalProposal(a *approver, stmt []byte, sigs []sigverify.S
 		out = fmt.Sprintf("%s-approval-%s-%x.proposal.json", name, st.Class, h[:4])
 	}
 	if err := writeNew(out, cp.encode()); err != nil {
-		return err
+		return "", err
 	}
 	state, _ := cp.sigState()
 	fmt.Fprintf(e.stdout, "Wrote %s: %d %s items, %s. The approval expires at %s: collect the signatures before then.\n",
 		out, len(refs), st.Class, state, time.Unix(st.Expires, 0).UTC().Format(time.RFC3339))
 	fmt.Fprintf(e.stdout, "Next: each signer runs '%s approve sign %s' (pass the file on), then '%s approve submit %s'.\n", e.name(), out, e.name(), out)
-	return nil
+	return out, nil
 }
 
 // proposalSetup reads an approval proposal and checks it against this
@@ -1378,16 +1496,7 @@ func (w *watcher) signBatch(ctx context.Context, class string, cis []*checkedIte
 	if err != nil {
 		return err
 	}
-	st, _ := core.ParseStatement(stmt)
-	en := &journalEntry{V: 1, At: w.e.now().UTC(), Class: class, Statement: stmt, Signatures: sigs, TreeSize: uint64(len(refs)), // #nosec G115 -- at most max_batch
-		Expires: time.Unix(st.Expires, 0).UTC()}
-	if a.deleg != nil {
-		en.DelegationID = a.deleg.ID
-	}
-	for _, r := range refs {
-		en.Items = append(en.Items, journalItem{ID: r.ID, DeviceID: r.DeviceID, FleetID: r.FleetID, SubjectClass: r.SubjectClass,
-			ContentHash: hex.EncodeToString(r.Content[:]), LeafIndex: r.Index, Path: r.Path})
-	}
+	en := journalOf(a, w.e.now(), class, stmt, sigs, refs)
 	if err := w.j.add(en); err != nil {
 		return err // a key or disk problem: stop rather than sign without a record
 	}

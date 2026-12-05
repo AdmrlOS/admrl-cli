@@ -114,7 +114,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 // Do sends in (nil for no body) as JSON with the CLI token and decodes the
 // response envelope's data into out (nil to ignore it): the call shape of
 // the /v1/cli routes. A non-2xx answer is an *Error carrying the envelope's
-// message and error code.
+// message and error code; a 2xx that holds the device message for an
+// organisation approval is *HeldError.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
 	return c.do(ctx, method, path, in, out)
 }
@@ -181,6 +182,9 @@ func (c *Client) doAs(ctx context.Context, bearer string, hdr map[string]string,
 			}
 		}
 		return e
+	}
+	if h := heldAnswer(method, resp.StatusCode, resp.Header, raw); h != nil {
+		return h
 	}
 	if out != nil && len(env.Data) > 0 {
 		if err := json.Unmarshal(env.Data, out); err != nil {

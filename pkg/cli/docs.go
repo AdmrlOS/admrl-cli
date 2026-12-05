@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,9 @@ func exitCode(err error) int {
 	var x *exitErr
 	if errors.As(err, &x) {
 		return x.code
+	}
+	if _, ok := api.AsHeld(err); ok {
+		return exitHeld // a held answer no command handled is still not done
 	}
 	if api.IsStatus(err, http.StatusConflict) {
 		return exitConflict
@@ -590,6 +594,10 @@ func putDoc(ctx context.Context, c *api.Client, plural, id, rv string, doc *docu
 		h.Set("If-Match", rv)
 	}
 	resp, err := c.Raw(ctx, &api.Request{Method: http.MethodPut, Path: docPath(plural, id), Header: h, Body: body})
+	if held, ok := api.AsHeld(err); ok { // stored; its push is held
+		d, _ := documents.FromJSON(api.Unwrap(held.Response.Body))
+		return d, err
+	}
 	if err != nil {
 		if api.IsStatus(err, http.StatusConflict) {
 			var ae *api.Error
@@ -651,7 +659,18 @@ const editHeader = `# Edit the %s document below. Lines starting with '#' are ig
 # an empty file or no change cancels.
 `
 
-func (e *Env) edit(ctx context.Context, df *docFlags, yes bool, plural string, pos []string) error {
+// docHeld finishes a document write whose push to the device is held: the
+// document was stored and is reported so, then the held push is handled.
+func (e *Env) docHeld(ctx context.Context, c *api.Client, hf *heldFlags, plural, id, ref string, err error) error {
+	req := &heldReq{what: "the change to " + ref, config: true}
+	if plural == "devices" {
+		req.device = id
+	}
+	_, herr := e.held(ctx, c, hf, req, err)
+	return herr
+}
+
+func (e *Env) edit(ctx context.Context, df *docFlags, hf *heldFlags, yes bool, plural string, pos []string) error {
 	name := ""
 	if len(pos) > 0 { // the Organisation document is a singleton: no name
 		name = pos[0]
@@ -736,6 +755,10 @@ func (e *Env) edit(ctx context.Context, df *docFlags, yes bool, plural string, p
 		return nil
 	}
 	updated, err := putDoc(ctx, c, plural, id, rv, next)
+	if _, ok := api.AsHeld(err); ok {
+		e.reportUpdated(orig, updated, "edited")
+		return e.docHeld(ctx, c, hf, plural, id, orig.Ref(), err)
+	}
 	if err != nil {
 		keep = true
 		return fmt.Errorf("%w\nyour edits are in %s", err, path)
@@ -789,8 +812,9 @@ func target(ctx context.Context, c *api.Client, d *documents.Document, n int) (s
 	return plural, id, err
 }
 
-func (e *Env) apply(ctx context.Context, df *docFlags, file string, dry bool) error {
-	return e.forEachDoc(ctx, df, file, func(c *api.Client, plural, id string, d *documents.Document) error {
+func (e *Env) apply(ctx context.Context, df *docFlags, hf *heldFlags, file string, dry bool) error {
+	var heldErr error // the first held push; the other documents are still applied
+	err := e.forEachDoc(ctx, df, file, func(c *api.Client, plural, id string, d *documents.Document) error {
 		if dry {
 			r, err := render(ctx, c, plural, id, d)
 			if err != nil {
@@ -800,12 +824,23 @@ func (e *Env) apply(ctx context.Context, df *docFlags, file string, dry bool) er
 			return nil
 		}
 		updated, err := putDoc(ctx, c, plural, id, d.Meta().ResourceVersion, d)
+		if _, ok := api.AsHeld(err); ok {
+			e.reportUpdated(d, updated, "configured")
+			if herr := e.docHeld(ctx, c, hf, plural, id, d.Ref(), err); herr != nil {
+				if exitCode(herr) != exitHeld && exitCode(herr) != exitPartial {
+					return herr
+				}
+				heldErr = cmp.Or(heldErr, herr)
+			}
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		e.reportUpdated(d, updated, "configured")
 		return nil
 	})
+	return cmp.Or(err, heldErr)
 }
 
 func (e *Env) diff(ctx context.Context, df *docFlags, file string) error {
@@ -855,6 +890,10 @@ func patchDoc(ctx context.Context, c *api.Client, plural, id string, patch map[s
 		Method: http.MethodPatch, Path: docPath(plural, id), Body: body,
 		ContentType: "application/merge-patch+json",
 	})
+	if held, ok := api.AsHeld(err); ok { // stored; its push is held
+		d, _ := documents.FromJSON(api.Unwrap(held.Response.Body))
+		return d, err
+	}
 	if err != nil {
 		if api.IsStatus(err, http.StatusConflict) {
 			return nil, &exitErr{code: exitConflict, err: fmt.Errorf("conflict: %s: %w", what, err)}
@@ -868,7 +907,7 @@ func patchDoc(ctx context.Context, c *api.Client, plural, id string, patch map[s
 	return d, nil
 }
 
-func (e *Env) move(ctx context.Context, df *docFlags, fleet, dev string) error {
+func (e *Env) move(ctx context.Context, df *docFlags, hf *heldFlags, fleet, dev string) error {
 	if fleet == "" {
 		return usageErr("--fleet is required")
 	}
@@ -885,7 +924,8 @@ func (e *Env) move(ctx context.Context, df *docFlags, fleet, dev string) error {
 		return err
 	}
 	updated, err := patchDoc(ctx, c, "devices", id, documents.MovePatch(fleetID), "move device "+dev)
-	if err != nil {
+	_, held := api.AsHeld(err)
+	if err != nil && !held {
 		return err
 	}
 	ref := "device/" + dev
@@ -893,10 +933,13 @@ func (e *Env) move(ctx context.Context, df *docFlags, fleet, dev string) error {
 		ref = updated.Ref()
 	}
 	fmt.Fprintf(e.stdout, "%s moved to fleet %s\n", ref, fleet)
+	if held {
+		return e.docHeld(ctx, c, hf, "devices", id, ref, err)
+	}
 	return nil
 }
 
-func (e *Env) override(ctx context.Context, df *docFlags, sets, unsets []string, expires time.Duration, clear bool, dev string) error {
+func (e *Env) override(ctx context.Context, df *docFlags, hf *heldFlags, sets, unsets []string, expires time.Duration, clear bool, dev string) error {
 	patch, err := documents.OverridePatch(sets, unsets, expires, clear, e.now())
 	if err != nil {
 		return usageErr("%v", err)
@@ -910,7 +953,8 @@ func (e *Env) override(ctx context.Context, df *docFlags, sets, unsets []string,
 		return err
 	}
 	updated, err := patchDoc(ctx, c, "devices", id, patch, "override device "+dev)
-	if err != nil {
+	_, held := api.AsHeld(err)
+	if err != nil && !held {
 		return err
 	}
 	ref := "device/" + dev
@@ -928,6 +972,9 @@ func (e *Env) override(ctx context.Context, df *docFlags, sets, unsets []string,
 			}
 		}
 		fmt.Fprintln(e.stdout, msg)
+	}
+	if held {
+		return e.docHeld(ctx, c, hf, "devices", id, ref, err)
 	}
 	return nil
 }

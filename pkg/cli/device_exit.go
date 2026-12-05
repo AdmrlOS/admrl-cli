@@ -14,6 +14,7 @@ import (
 
 	"github.com/qdynamicsco/admrl-cli/internal/documents"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
+	"github.com/qdynamicsco/admrl-core/api/deviceexit"
 	"github.com/spf13/cobra"
 )
 
@@ -299,6 +300,7 @@ the typed confirmation (unless --yes), the write.`
 func (e *Env) deviceExitCmd() *cobra.Command {
 	var df docFlags
 	var f exitFlags
+	var hf *heldFlags
 	c := &cobra.Command{
 		Use:   "exit <id|name> --image URL --sha256 HEX | --restore | --plan | --confirm | --abort | --retry | --status",
 		Short: "write your own disk image over the whole disk, or restore the OS it was onboarded from, and leave Admiral",
@@ -323,7 +325,7 @@ func (e *Env) deviceExitCmd() *cobra.Command {
 			if len(a) == 2 {
 				f.plan = a[1]
 			}
-			return e.deviceExit(cmd.Context(), &df, &f, a[0])
+			return e.deviceExit(cmd.Context(), &df, &f, hf, a[0])
 		},
 		ValidArgsFunction: e.completeArgs("devices"),
 	}
@@ -348,6 +350,7 @@ func (e *Env) deviceExitCmd() *cobra.Command {
 	c.Flags().StringVar(&f.secrets, "secrets", "", "also carry the device's secret files to this `DEST` in the restored OS")
 	enum(c, "volumes", "all", "none")
 	enum(c, "output", "yaml", "json")
+	hf = bindHeld(c)
 	return c
 }
 
@@ -387,9 +390,14 @@ type exitRun struct {
 
 	// restore: a restore exit (wording of the phases).
 	restore bool
+
+	// hf and the last request sent: a held answer is compared with it.
+	hf         *heldFlags
+	lastSuffix string
+	lastBody   any
 }
 
-func (e *Env) deviceExit(ctx context.Context, df *docFlags, f *exitFlags, dev string) error {
+func (e *Env) deviceExit(ctx context.Context, df *docFlags, f *exitFlags, hf *heldFlags, dev string) error {
 	mode, err := f.mode()
 	if err != nil {
 		return err
@@ -413,7 +421,7 @@ func (e *Env) deviceExit(ctx context.Context, df *docFlags, f *exitFlags, dev st
 		return err
 	}
 	r := &exitRun{e: e, c: c, arg: dev, id: id, name: dev, tty: e.isTTY(), mode: mode, bucket: -1,
-		in: bufio.NewReader(e.stdin), yesErase: (mode == modeArm || mode == modeRestore) && f.yes, restore: mode == modeRestore}
+		in: bufio.NewReader(e.stdin), yesErase: (mode == modeArm || mode == modeRestore) && f.yes, restore: mode == modeRestore, hf: hf}
 
 	switch mode {
 	case modeRestore, modePlan:
@@ -554,6 +562,7 @@ func (r *exitRun) raw(ctx context.Context, req *api.Request) (*api.Response, err
 }
 
 func (r *exitRun) post(ctx context.Context, suffix string, body any) (*exitState, map[string]any, error) {
+	r.lastSuffix, r.lastBody = suffix, body
 	b, _ := json.Marshal(body)
 	resp, err := r.raw(ctx, &api.Request{Method: http.MethodPost, Path: r.path(suffix), Body: b, Timeout: exitRequestTimeout})
 	if err != nil {
@@ -581,6 +590,11 @@ func apiErrorCode(ae *api.Error) string {
 func (r *exitRun) fail(ctx context.Context, err error, what string, mutating bool) error {
 	if ctx.Err() != nil {
 		return r.detach(mutating)
+	}
+	if r.hf != nil {
+		if ok, herr := r.e.held(ctx, r.c, r.hf, r.heldReq(what), err); ok {
+			return herr
+		}
 	}
 	var ae *api.Error
 	if !errors.As(err, &ae) {
@@ -616,6 +630,27 @@ func (r *exitRun) fail(ctx context.Context, err error, what string, mutating boo
 		return &exitErr{code: exitConflict, err: fmt.Errorf("%s: %s; %s", what, with("the exit is not in a state that allows this"), status)}
 	}
 	return docAPIError(err, what)
+}
+
+// heldReq is the last exit request, to compare a held message with.
+func (r *exitRun) heldReq(what string) *heldReq {
+	op := strings.TrimPrefix(r.lastSuffix, "/")
+	if op == "" {
+		op = deviceexit.OpArm
+	}
+	var img *deviceexit.Image
+	var restore *restoreBody
+	auto := false
+	if m, ok := r.lastBody.(map[string]any); ok {
+		if u, _ := m["image_url"].(string); u != "" {
+			img = &deviceexit.Image{URL: u}
+			img.SHA256, _ = m["sha256"].(string)
+			img.Size, _ = m["size"].(int64)
+		}
+		restore, _ = m["restore"].(*restoreBody)
+		auto, _ = m["yes"].(bool)
+	}
+	return &heldReq{what: what + " (" + op + ")", device: r.id, match: matchExit(op, img, restore, auto)}
 }
 
 func tail(msg string) string {

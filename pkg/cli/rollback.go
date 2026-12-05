@@ -31,7 +31,7 @@ func rollbackComponent(name string) (string, error) {
 	return "", usageErr("unknown component %q: use system (other A/B slot) or agent (previous agent binary)", name)
 }
 
-func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, to string, yes bool, dev, name string) error {
+func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, hf *heldFlags, to string, yes bool, dev, name string) error {
 	component, err := rollbackComponent(name)
 	if err != nil {
 		return err
@@ -82,6 +82,10 @@ func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, to string, yes bool
 
 	body, _ := json.Marshal(map[string]any{"component": component, "expect_version": target})
 	resp, err := c.Raw(ctx, &api.Request{Method: http.MethodPost, Path: base + "/rollback", Body: body, Timeout: rollbackTimeout})
+	req := &heldReq{what: "roll back " + name + " (" + component + ") of " + ref + " to " + target, device: id, match: matchRollback(component, target)}
+	if ok, herr := e.held(ctx, c, hf, req, err); ok {
+		return herr
+	}
 	if err != nil {
 		var ae *api.Error
 		if errors.As(err, &ae) && ae.Status == http.StatusConflict {

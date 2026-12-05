@@ -303,6 +303,7 @@ func (r *exitRun) restoreCmd(ctx context.Context, f *exitFlags, body *restoreBod
 }
 
 func (r *exitRun) postTimeout(ctx context.Context, suffix string, body any, timeout time.Duration) (*exitState, map[string]any, error) {
+	r.lastSuffix, r.lastBody = suffix, body
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, nil, err

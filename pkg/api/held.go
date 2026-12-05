@@ -1,0 +1,81 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+)
+
+// PushHeader is the header a document write answers with: what became of
+// the push to the device (sent, failed, skipped, unavailable, held).
+const PushHeader = "X-Admrl-Push"
+
+// PendingRef names one pending item of customer-held control: the API holds
+// the device message under ID until the key set Control approves it.
+type PendingRef struct {
+	ID      string `json:"id"`
+	Control string `json:"control,omitempty"`
+	Class   string `json:"class,omitempty"`
+}
+
+// HeldError is a 2xx answer that says the device message the request asked
+// for was not sent: the organisation's key set holds it for approval
+// (customer-held control). Raw and Do return it instead of a success, so no
+// caller reads a held action as done.
+type HeldError struct {
+	// Items are the pending items the answer names: one for a 202
+	// {"pending_approval": {...}}; none for a write whose push is held
+	// (X-Admrl-Push: held), which names no item.
+	Items []PendingRef
+	// Response is the 2xx answer itself: a document write was stored even
+	// though its push is held.
+	Response *Response
+}
+
+func (h *HeldError) Error() string {
+	if len(h.Items) == 0 {
+		return "held for organisation approval: the change was stored, its push to the device waits for an approval"
+	}
+	ids := make([]string, len(h.Items))
+	for i, it := range h.Items {
+		ids[i] = it.ID
+	}
+	return "held for organisation approval (pending item " + strings.Join(ids, ", ") + ")"
+}
+
+// AsHeld returns the held answer in err.
+func AsHeld(err error) (*HeldError, bool) {
+	var h *HeldError
+	ok := errors.As(err, &h)
+	return h, ok
+}
+
+// heldAnswer recognises every held shape of a 2xx answer to a request that
+// acts (not GET or HEAD), or returns nil:
+//   - data.pending_approval {id, control, class} (HTTP 202, every route that
+//     sends one device message);
+//   - the push header "held" (document writes: the document is stored);
+//   - data.push "held" (adopt local override answers in its body).
+func heldAnswer(method string, status int, hdr http.Header, body []byte) *HeldError {
+	if method == http.MethodGet || method == http.MethodHead || status < 200 || status > 299 {
+		return nil
+	}
+	resp := &Response{Status: status, Header: hdr, Body: body}
+	var d struct {
+		Pending *PendingRef `json:"pending_approval"`
+		Push    any         `json:"push"`
+	}
+	if json.Unmarshal(Unwrap(body), &d) == nil {
+		if d.Pending != nil && d.Pending.ID != "" {
+			return &HeldError{Items: []PendingRef{*d.Pending}, Response: resp}
+		}
+		if d.Push == "held" {
+			return &HeldError{Response: resp}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(hdr.Get(PushHeader)), "held") {
+		return &HeldError{Response: resp}
+	}
+	return nil
+}

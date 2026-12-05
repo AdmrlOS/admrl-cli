@@ -394,6 +394,7 @@ func (e *Env) editCmd() *cobra.Command {
 	mk := func(use, short, plural string, aliases []string) *cobra.Command {
 		var df docFlags
 		var yes bool
+		var hf *heldFlags
 		args := posArgs(1, 1, "id|name")
 		if plural == "organisations" {
 			args = posArgs(0, 1, "id")
@@ -402,12 +403,13 @@ func (e *Env) editCmd() *cobra.Command {
 			Use: use, Short: short, Aliases: aliases, Args: args,
 			Example: "  admrl edit " + use,
 			RunE: func(cmd *cobra.Command, a []string) error {
-				return e.edit(cmd.Context(), &df, yes, plural, a)
+				return e.edit(cmd.Context(), &df, hf, yes, plural, a)
 			},
 			ValidArgsFunction: e.completeArgs(plural),
 		}
 		df.bind(c.Flags(), flagsDoc)
 		c.Flags().BoolVar(&yes, "yes", false, "apply without the confirmation prompt")
+		hf = bindHeld(c)
 		return c
 	}
 	for _, n := range docNouns {
@@ -430,6 +432,7 @@ func (e *Env) applyCmd() *cobra.Command {
 	var df docFlags
 	var o composeOpts
 	var compose bool
+	var hf *heldFlags
 	c := &cobra.Command{
 		Use:   "apply -f <file|-> [--compose [--name <name> | --configuration <id|name>]]",
 		Short: "apply documents from a file or stdin, or a docker-compose file",
@@ -469,11 +472,12 @@ func (e *Env) applyCmd() *cobra.Command {
 				return e.applyCompose(cmd.Context(), &df, &o)
 			}
 			for _, f := range []string{"name", "configuration", "base", "profiles", "resolve", "yes", "reason"} {
-				if cmd.Flags().Changed(f) {
+				// --yes with --yes-config: sign a held push without asking.
+				if cmd.Flags().Changed(f) && (f != "yes" || !hf.yesConfig) {
 					return usageErr("--%s only applies with --compose", f)
 				}
 			}
-			return e.apply(cmd.Context(), &df, o.file, o.dry)
+			return e.apply(cmd.Context(), &df, hf, o.file, o.dry)
 		},
 	}
 	df.bind(c.Flags(), flagsDoc)
@@ -493,6 +497,7 @@ func (e *Env) applyCmd() *cobra.Command {
 		}
 		return pflag.NormalizedName(name)
 	})
+	hf = bindHeld(c)
 	mustRegister(c, "configuration", e.completeNamesFlag("configurations"))
 	mustRegister(c, "base", enumValues("latest"))
 	return c
@@ -537,14 +542,16 @@ func (e *Env) deviceVerb(verb, groupShort, short, long, example string, args cob
 func (e *Env) moveCmd() *cobra.Command {
 	var df docFlags
 	var fleet string
+	var hf *heldFlags
 	return e.deviceVerb("move", "move a device to another fleet", "move a device to another fleet", "",
 		"  admrl move device edge-1 --fleet prod", posArgs(1, 1, "id|name"), "device <id|name> --fleet <id|name>",
 		func(c *cobra.Command) {
 			df.bind(c.Flags(), flagsDoc)
 			c.Flags().StringVar(&fleet, "fleet", "", "target fleet `id|name` (required)")
 			mustRegister(c, "fleet", e.completeNamesFlag("fleets"))
+			hf = bindHeld(c)
 		},
-		func(cmd *cobra.Command, a []string) error { return e.move(cmd.Context(), &df, fleet, a[0]) },
+		func(cmd *cobra.Command, a []string) error { return e.move(cmd.Context(), &df, hf, fleet, a[0]) },
 		e.completeArgs("devices"))
 }
 
@@ -553,6 +560,7 @@ func (e *Env) overrideCmd() *cobra.Command {
 	var sets, unsets stringList
 	var expires time.Duration
 	var clear bool
+	var hf *heldFlags
 	return e.deviceVerb("override", "set or clear a sparse override on a device", "set or clear a device override",
 		lines("Sends a sparse merge patch: only the fields you give change, and options individually.",
 			"Unmentioned fields inherit from the configuration.",
@@ -576,9 +584,10 @@ func (e *Env) overrideCmd() *cobra.Command {
 			_ = c.Flags().MarkHidden("unset")
 			c.Flags().DurationVar(&expires, "expires", 0, "drop the override after this long (e.g. 2h)")
 			c.Flags().BoolVar(&clear, "clear", false, "remove the whole override")
+			hf = bindHeld(c)
 		},
 		func(cmd *cobra.Command, a []string) error {
-			return e.override(cmd.Context(), &df, sets, unsets, expires, clear, a[0])
+			return e.override(cmd.Context(), &df, hf, sets, unsets, expires, clear, a[0])
 		},
 		e.completeArgs("devices"))
 }
@@ -651,6 +660,7 @@ func (e *Env) rollbackCmd2() *cobra.Command {
 	var df docFlags
 	var to string
 	var yes bool
+	var hf *heldFlags
 	return e.deviceVerb("rollback", "switch a device back to its other A/B slot or previous agent", "roll back one device",
 		lines("system switches back to the other A/B slot (the device restarts); agent returns to the",
 			"previous agent binary (the agent restarts). Without --to the device's own rollback target",
@@ -661,9 +671,10 @@ func (e *Env) rollbackCmd2() *cobra.Command {
 			df.bind(c.Flags(), flagsDoc)
 			c.Flags().StringVar(&to, "to", "", "version to land on (default: what the device reports as its rollback target)")
 			c.Flags().BoolVar(&yes, "yes", false, "do not ask for confirmation")
+			hf = bindHeld(c)
 		},
 		func(cmd *cobra.Command, a []string) error {
-			return e.rollbackCmd(cmd.Context(), &df, to, yes, a[0], a[1])
+			return e.rollbackCmd(cmd.Context(), &df, hf, to, yes, a[0], a[1])
 		},
 		e.completeDeviceThen("system", "agent"))
 }
@@ -726,6 +737,7 @@ func (e *Env) rolloutCmd() *cobra.Command {
 	}
 	sf.bind(status.Flags())
 	enum(status, "output", "yaml", "json")
+	sf.hf = bindHeld(status)
 
 	action := func(name, short string) *cobra.Command {
 		var af rolloutActionFlags

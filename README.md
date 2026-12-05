@@ -74,8 +74,8 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl control export [--name NAME] --out FILE` | write the verified chain as the device file (`admrl org-control enrol FILE` on the device, or the installer's `preload/org-control.cbor`) and print its fingerprint |
 | `admrl approve list [--name NAME] [--class config\|command] [--device D] [--fleet F] [--state S] [--json]` | the items waiting for approval (default state `pending`), as the API reports them (see "Approving pending items") |
 | `admrl approve show ITEM [--name NAME] [--full] [--json]` | fetch an item's bytes, recompute its content hash and leaf, decode it and say what it does; a difference from the API's description is a MISMATCH (exit 1). `--full` adds the complete decoded message (with `--json`: field `decoded`) |
-| `admrl approve sign ITEM...\|--all [--class C] [--device D] [--fleet F] [--kid KID] [--delegation ID] [--ttl D] [--policy FILE [--yes]] [--out FILE]` | check items, ask once, sign one approval per class: a delegate or a threshold-1 signer uploads at once, a higher threshold writes an approval proposal |
-| `admrl approve sign PROPOSAL [--kid KID]`<br>`admrl approve submit PROPOSAL` | check every item of an approval proposal against bytes fetched here and add this machine's signature; upload once the threshold is met |
+| `admrl approve sign ITEM...\|--all [--name NAME] [--class C] [--device D] [--fleet F] [--kid KID] [--delegation ID] [--ttl D] [--policy FILE [--yes]] [--out FILE]` | check items, ask once, sign one approval per class: a delegate or a threshold-1 signer uploads at once, a higher threshold writes an approval proposal |
+| `admrl approve sign PROPOSAL [--kid KID]`<br>`admrl approve submit PROPOSAL` | check every item of an approval proposal against bytes fetched here and add this machine's signature; upload once the threshold is met (no `--name`: the proposal names its key set) |
 | `admrl approve watch --policy FILE [--name NAME] [--kid KID] [--delegation ID] [--interval D]` | the unattended signer: signs what the policy allows, logs one line per item, retries API errors, exits 1 on a key set fork or a key problem |
 | `admrl approve status ITEM\|APPROVAL [--json]` | what became of an item (approved, sent, failed with the device's error, superseded, expired) or an approval and its items |
 
@@ -136,6 +136,8 @@ environment). JSON and YAML output, and the data streams of `exec`, `shell` and
 | 1 | error |
 | 2 | usage error: unknown command or flag, missing argument |
 | 3 | conflict: a document changed since you fetched it |
+| 5 | held for organisation approval and not signed here (see "When a fleet is under customer-held control") |
+| 6 | held, signed here; the key set needs more signatures (a proposal was written) |
 | 130 | interrupted with Ctrl-C (nothing is printed) |
 | `exec`, `shell`, `dev run` | the command's own code; `128+N` if killed by signal N; `127` no shell in the container; `125` the session itself failed |
 | `dev` | `3` device busy, `4` session expired |
@@ -585,6 +587,43 @@ by default):
 
 Every refusal names its rule, for example `refused by policy rule
 "command.operations": operation "shutdown" of device.control is not allowed`.
+
+### When a fleet is under customer-held control
+
+A command whose device message is held (`rollback device`, `device exit`,
+`board try --board`, `edit`, `apply`, `move`, `override`, and `rollout status`
+for devices waiting for approval) is never reported as done. In the same run:
+
+- With a usable key in the keys directory (a signer of the newest key set this
+  machine has verified, or a delegate whose delegation covers the item's class
+  and fleet now), the CLI first compares the held message with what the
+  command asked for (device, operation, parameters). A difference is printed
+  next to the request and nothing is signed: exit 1, "the held message is not
+  what this command asked for". Then it runs the checks of `approve sign`,
+  prints the same outline (for a configuration also the comparison with the
+  device's earlier bundle and whether that bundle's approval verifies here) and
+  asks the same question. A threshold-1 signer or a delegate signs, verifies
+  locally, uploads and waits up to `--approve-wait` (30s) for the item to be
+  sent or fail. A higher threshold writes the proposal
+  (`./approval-<item>.proposal.json`, or `--approval-out FILE`), prints the next
+  signer's command and exits 6.
+- Without one it prints `Held for organisation approval`, the item, its key set
+  and class and `admrl approve sign ITEM --name NAME`, and exits 5.
+
+A configuration change is rendered by Admiral, so it cannot be compared with
+the command: the outline and the earlier-bundle comparison are the check.
+
+| Flag | |
+|---|---|
+| `--yes` | do not ask when the held message matched the request (a configuration also needs `--yes-config`) |
+| `--no-sign` | never sign here; report the item (exit 5) |
+| `--keys DIR` | the keys directory (default `ADMRL_CONTROL_KEYS`, then `~/.admrl-control`) |
+| `--approval-out FILE` | the proposal file when more signatures are needed |
+| `--approve-wait D` | how long to wait for the signed item to be sent |
+| `--json` | the answer as JSON: `{"pending_approval": [{"id", "control", "class", "device_id", "state"}], "outcome", "proposals", "command", "reason"}` |
+
+An approval this machine signed and could not upload is uploaded again from
+the journal on the next run, never signed twice.
 
 ## Development
 

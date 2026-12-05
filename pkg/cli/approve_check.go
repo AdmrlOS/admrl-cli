@@ -826,10 +826,12 @@ func decodeBoardTry(b []byte) (*decoded, error) {
 		line += fmt.Sprintf(", dev build for %s until %s", strings.Join(a.Dev.Devices, ","), time.Unix(a.Dev.Expires, 0).UTC().Format(time.RFC3339))
 	}
 	// The message's one field is the artifact JSON: show it decoded.
-	full := struct {
-		Artifact *updates.BoardArtifact `json:"artifact"`
-	}{&a}
-	return &decoded{class: core.ClassCommand, op: "try", lines: []string{line}, full: &full}, nil
+	return &decoded{class: core.ClassCommand, op: "try", lines: []string{line}, full: &boardTryView{&a}}, nil
+}
+
+// boardTryView is a board.try message with its artifact decoded.
+type boardTryView struct {
+	Artifact *updates.BoardArtifact `json:"artifact"`
 }
 
 // ---- small helpers ----

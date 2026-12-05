@@ -112,6 +112,12 @@ func (e *Env) report(cmd *cobra.Command, err error) int {
 			fmt.Fprintln(w, "  -", inert(f))
 		}
 	}
+	if h, ok := api.AsHeld(err); ok && len(h.Items) > 0 {
+		for _, it := range h.Items {
+			_, name := splitControl(it.Control)
+			fmt.Fprintf(w, "Approve it with: %s approve sign %s --name %s\n", e.name(), inert(it.ID), inert(name))
+		}
+	}
 	var xe *exitErr
 	if code == exitUsage && cmd != nil && errors.As(err, &xe) && !strings.Contains(err.Error(), "\n") {
 		fmt.Fprintln(w, st.Dim(hintLine(cmd)))

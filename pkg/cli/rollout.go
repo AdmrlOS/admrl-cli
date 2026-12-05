@@ -446,7 +446,7 @@ func phaseLevel(phase string) string {
 		return "ok"
 	case "failed", "cancelled", "canceled", "rolled_back":
 		return "error"
-	case "waiting_online", "unknown", "paused", "stuck", "pending", "progressing":
+	case "waiting_online", "unknown", "paused", "stuck", "pending", "progressing", "waiting_approval":
 		return "warn"
 	}
 	return "info"
@@ -501,6 +501,7 @@ func (e *Env) printRolloutSummary(r map[string]any) {
 type rolloutStatusFlags struct {
 	df    docFlags
 	watch bool
+	hf    *heldFlags
 }
 
 func (f *rolloutStatusFlags) bind(fs *pflag.FlagSet) {
@@ -562,7 +563,7 @@ func (e *Env) rolloutStatus(ctx context.Context, f *rolloutStatusFlags, rollout 
 			fieldStr(row, "admittedAt", "admitted_at", "started_at"),
 			fieldStr(row, "convergedAt", "converged_at", "completed_at"), prog}))
 	}
-	return ui.Table(e.stdout, 2, table, func(_, col int, cell string) string {
+	if err := ui.Table(e.stdout, 2, table, func(_, col int, cell string) string {
 		if col != 1 {
 			return cell
 		}
@@ -572,7 +573,36 @@ func (e *Env) rolloutStatus(ctx context.Context, f *rolloutStatusFlags, rollout 
 			out += p.Yellow(" (stuck since" + rest)
 		}
 		return out
-	})
+	}); err != nil {
+		return err
+	}
+	if refs, req := rolloutHeld(r, rows); len(refs) > 0 {
+		fmt.Fprintln(e.stdout)
+		return e.heldItems(ctx, c, f.hf, req, refs)
+	}
+	return nil
+}
+
+// rolloutHeld returns the pending items the rollout's devices wait for
+// (status waiting_approval) and what the rollout asked those devices to do.
+func rolloutHeld(r map[string]any, rows []map[string]any) ([]api.PendingRef, *heldReq) {
+	req := &heldReq{what: "rollout " + orDash(firstStr(r, "name", "id")) + " (" + orDash(str(r, "type")) + ")", deviceOf: map[string]string{}}
+	switch t := str(r, "type"); t {
+	case "", "config":
+		req.config = true
+	case "rollback":
+		req.match = matchOperation("device.control", t)
+	}
+	var refs []api.PendingRef
+	for _, row := range rows {
+		pa, _ := field(row, "pending_approval", "pendingApproval").(map[string]any)
+		if fieldStr(row, "status") != "waiting_approval" || str(pa, "id") == "" {
+			continue
+		}
+		refs = append(refs, api.PendingRef{ID: str(pa, "id"), Control: str(pa, "control")})
+		req.deviceOf[str(pa, "id")] = rowDeviceID(row)
+	}
+	return refs, req
 }
 
 // ---- status --watch ----
@@ -665,6 +695,10 @@ func (w *rolloutWatch) device(m map[string]any, seed bool) {
 	}
 	if prog != "" {
 		line += "  " + prog
+	}
+	if pa, _ := field(m, "pending_approval", "pendingApproval").(map[string]any); fieldStr(m, "status") == "waiting_approval" && str(pa, "id") != "" {
+		_, name := splitControl(str(pa, "control"))
+		line += fmt.Sprintf("  held for approval: %s approve sign %s --name %s", w.e.name(), inert(str(pa, "id")), inert(name))
 	}
 	w.println(line)
 }

@@ -83,6 +83,8 @@ func (c *Client) newRequest(ctx context.Context, r *Request) (*http.Request, err
 }
 
 // Raw performs r and returns the 2xx response, or *Error for anything else.
+// A 2xx that says the device message was held for an organisation approval
+// is *HeldError (its Response is the answer).
 func (c *Client) Raw(ctx context.Context, r *Request) (*Response, error) {
 	req, err := c.newRequest(ctx, r)
 	if err != nil {
@@ -109,6 +111,9 @@ func (c *Client) Raw(ctx context.Context, r *Request) (*Response, error) {
 		e := ParseError(resp.StatusCode, raw)
 		e.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		return nil, e
+	}
+	if h := heldAnswer(r.Method, resp.StatusCode, resp.Header, raw); h != nil {
+		return nil, h
 	}
 	return &Response{Status: resp.StatusCode, Header: resp.Header, Body: raw}, nil
 }
