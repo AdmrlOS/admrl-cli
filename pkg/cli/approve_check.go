@@ -348,6 +348,9 @@ func describeSystem(d *decoded, s *desired.SystemSpec) {
 	}
 	if s.Policy != nil {
 		add("system device policy set (boot health, offline limits, heartbeat, telemetry, maintenance)")
+		for _, l := range policyLeaves(s.Policy) {
+			add("  policy %s", l)
+		}
 	}
 	if s.SSH != nil {
 		describeSSH(d, "system ssh", s.SSH)
@@ -358,6 +361,39 @@ func describeSystem(d *decoded, s *desired.SystemSpec) {
 	if s.Board != nil {
 		add("system board %s revision %d", s.Board.BoardID, s.Board.Revision)
 	}
+}
+
+// policyLeaves lists every value a device policy sets as "path=value", in
+// path order, so a signer sees what the policy changes and two bundles compare
+// line by line.
+func policyLeaves(p *desired.DevicePolicy) []string {
+	raw, err := json.Marshal(p)
+	var tree any
+	if err == nil {
+		err = json.Unmarshal(raw, &tree)
+	}
+	if err != nil {
+		return []string{"not shown: " + err.Error()}
+	}
+	var out []string
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		m, ok := v.(map[string]any)
+		if !ok {
+			leaf, _ := json.Marshal(v)
+			out = append(out, path+"="+string(leaf))
+			return
+		}
+		for _, k := range sortedKeys(m) {
+			sub := k
+			if path != "" {
+				sub = path + "." + k
+			}
+			walk(sub, m[k])
+		}
+	}
+	walk("", tree)
+	return out
 }
 
 func describeSSH(d *decoded, label string, s *desired.SSHAccess) {

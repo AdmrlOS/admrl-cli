@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -244,5 +245,22 @@ func TestApprovePolicyNFS(t *testing.T) {
 	}
 	if r := pol(`,"allow_nfs":true`).allow(ci); r != "" {
 		t.Errorf("allowed policy refused: %s", r)
+	}
+}
+
+// A signer must see what a device policy changes without --full.
+func TestApproveOutlinePolicyValues(t *testing.T) {
+	d := &decoded{}
+	describeSystem(d, &desired.SystemSpec{Policy: &desired.DevicePolicy{
+		Connectivity: &desired.ConnectivityPolicy{HighLatency: "11s"},
+		Health:       &desired.HealthPolicy{MaxOffline: "3d"},
+	}})
+	want := []string{
+		"system device policy set (boot health, offline limits, heartbeat, telemetry, maintenance)",
+		`  policy connectivity.highLatency="11s"`,
+		`  policy health.maxOffline="3d"`,
+	}
+	if !slices.Equal(d.lines, want) {
+		t.Fatalf("outline = %q, want %q", d.lines, want)
 	}
 }
