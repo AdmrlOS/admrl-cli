@@ -71,10 +71,13 @@ func (t *devTransport) open(ctx context.Context) error {
 	}
 	rs, err := e.openRescue(ctx, RescueOpen{
 		API: t.df.api, Org: t.df.org, NoLogin: t.df.noLogin, Device: t.deviceArg, Application: t.application(),
-		LAN: t.f.lan, Issue: issue, Verbose: t.f.verbose,
+		LAN: t.f.lan, Issue: issue, Verbose: t.f.verbose, NoWait: t.f.noWait,
 		Options: sshproxy.Options{Mode: mode, NATSURL: t.f.natsURL, Log: t.logger, Debug: t.f.verbose, Quiet: true, Name: t.target},
 	})
 	if err != nil {
+		if isHeldEnd(err) {
+			return &devsync.FatalError{Err: err} // a redial would hold a new session
+		}
 		var ue *exitErr
 		if errors.As(err, &ue) {
 			return err

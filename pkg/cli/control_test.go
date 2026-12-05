@@ -481,19 +481,24 @@ func TestControlFlow(t *testing.T) {
 			"conditions": []any{map[string]string{"type": "ControlKeySetRefused", "status": "True"}},
 			"reported":   map[string]any{"org": testOrg, "set_version": 2, "fingerprint": strings.Repeat("ab", 32), "mode": "observe"}},
 		{"device_id": "aaaaaaaa-0000-4000-8000-00000000000a", "name": "edge-3", "fleet_id": testFleet, "agent_too_old": true, "microcontroller": false,
-			"conditions": []any{}, "reported": nil},
+			"conditions": []any{}, "reported": nil, "trust_pending": "0c5e4b1a-1f2d-4e5f-8a9b-0000000000bb"},
 	}
 	code, out, e := a.run("", "verify")
 	if code != 1 || !strings.Contains(e, "1 device(s) report another key set") {
 		t.Fatalf("verify: %d %s %s", code, out, e)
 	}
-	hasAll(t, "verify", out, "edge-1", "match", "config=3", "edge-2", "wrong_fingerprint", "ControlKeySetRefused", "edge-3", "none", "agent too old")
+	hasAll(t, "verify", out, "edge-1", "match", "config=3", "edge-2", "wrong_fingerprint", "ControlKeySetRefused", "edge-3", "none", "agent too old",
+		"Trust material for edge-3 waits for approval (item 0c5e4b1a-1f2d-4e5f-8a9b-0000000000bb; the device takes it within about 10 minutes): admrl approve sign 0c5e4b1a-1f2d-4e5f-8a9b-0000000000bb --name default")
+	if strings.Count(out, "waits for approval") != 1 {
+		t.Errorf("trust pending lines: %s", out)
+	}
 	code, out, _ = a.run("", "verify", "--json")
 	var vr struct {
 		Devices    []verifyRow `json:"devices"`
 		Mismatches int         `json:"mismatches"`
 	}
-	if err := json.Unmarshal([]byte(out), &vr); code != 1 || err != nil || vr.Mismatches != 1 || len(vr.Devices) != 3 || vr.Devices[1].Result != "wrong_fingerprint" {
+	if err := json.Unmarshal([]byte(out), &vr); code != 1 || err != nil || vr.Mismatches != 1 || len(vr.Devices) != 3 || vr.Devices[1].Result != "wrong_fingerprint" ||
+		vr.Devices[2].TrustPending != "0c5e4b1a-1f2d-4e5f-8a9b-0000000000bb" || vr.Devices[0].TrustPending != "" {
 		t.Fatalf("verify json: %d %v %+v", code, err, vr)
 	}
 	f.devices = f.devices[:1]

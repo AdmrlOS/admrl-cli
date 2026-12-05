@@ -90,6 +90,8 @@ type checkedItem struct {
 	modules                    []*container.WasmModule
 	nfs                        []string // NFS exports mounted, "server:path"
 	release                    *releaseInfo
+	trust                      *trustInfo
+	session                    *sessionInfo
 	// seen is when this machine first saw a release (approve watch);
 	// zero when not known.
 	seen time.Time
@@ -191,8 +193,16 @@ func checkItemAt(v *pendingView, ctl, apiBase string) *checkedItem {
 		ci.refusal = "the API served no bytes for it"
 		return ci
 	}
-	if v.Class != core.ClassConfig && v.Class != core.ClassCommand && v.Class != core.ClassRelease {
-		ci.refusal = fmt.Sprintf("class %q: only config, command and release items are approved with this version", v.Class)
+	switch v.Class {
+	case core.ClassConfig, core.ClassCommand, core.ClassRelease:
+	case core.ClassTrust:
+		checkTrust(ci)
+		return ci
+	case core.ClassSession:
+		checkSession(ci, ctl)
+		return ci
+	default:
+		ci.refusal = fmt.Sprintf("class %q: only config, command, release, trust and session items are approved with this version", v.Class)
 		return ci
 	}
 	if v.Class == core.ClassRelease {

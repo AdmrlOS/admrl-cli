@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -58,6 +59,50 @@ type ewFixture struct {
 	need atomic.Int32
 	// customerV and rescueV are the versions of the last grants minted.
 	customerV, rescueV atomic.Int32
+	// heldAnswers answer the next session open requests (exec and EdgeWire)
+	// in order, before the fixture does; heldBodies are every open body.
+	heldAnswers []func(http.ResponseWriter)
+	heldBodies  []map[string]any
+}
+
+// heldStep records an open request and answers it from heldAnswers (true);
+// otherwise it returns the body without pending_id for the fixture's
+// strict decoders, as a resumed open is otherwise the same request.
+func (f *ewFixture) heldStep(w http.ResponseWriter, raw string) (string, bool) {
+	var m map[string]any
+	_ = json.Unmarshal([]byte(raw), &m)
+	f.mu.Lock()
+	f.heldBodies = append(f.heldBodies, m)
+	var ans func(http.ResponseWriter)
+	if len(f.heldAnswers) > 0 {
+		ans, f.heldAnswers = f.heldAnswers[0], f.heldAnswers[1:]
+	}
+	f.mu.Unlock()
+	if ans != nil {
+		ans(w)
+		return raw, true
+	}
+	if _, ok := m["pending_id"]; ok {
+		m = maps.Clone(m)
+		delete(m, "pending_id")
+		b, _ := json.Marshal(m)
+		raw = string(b)
+	}
+	return raw, false
+}
+
+// hold queues answers for the next session open requests.
+func (f *ewFixture) hold(answers ...func(http.ResponseWriter)) {
+	f.mu.Lock()
+	f.heldAnswers = append(f.heldAnswers, answers...)
+	f.mu.Unlock()
+}
+
+// bodies are the session open bodies so far.
+func (f *ewFixture) bodies() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.heldBodies)
 }
 
 // listed is the backend's version check (grantVersions/Issuer.Open): need
@@ -182,8 +227,13 @@ func newEWFixtureKey(t *testing.T, devKey *identity.Keypair) *ewFixture {
 			}
 			// docAPI has already drained r.Body; its record is the last request.
 			d.mu.Lock()
-			raw := []byte(d.reqs[len(d.reqs)-1].Body)
+			rs := d.reqs[len(d.reqs)-1].Body
 			d.mu.Unlock()
+			rs, done := f.heldStep(w, rs)
+			if done {
+				return
+			}
+			raw := []byte(rs)
 			var body struct {
 				Targets   []string       `json:"targets"`
 				ClientPub *clientPubJSON `json:"client_pub"`
@@ -335,6 +385,10 @@ func newEWFixtureKey(t *testing.T, devKey *identity.Keypair) *ewFixture {
 		d.mu.Lock()
 		raw := d.reqs[len(d.reqs)-1].Body
 		d.mu.Unlock()
+		raw, done := f.heldStep(w, raw)
+		if done {
+			return
+		}
 		var req struct {
 			Device  string   `json:"device_id"`
 			Targets []string `json:"targets"`

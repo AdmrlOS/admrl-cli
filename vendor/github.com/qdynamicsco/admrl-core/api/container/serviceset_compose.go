@@ -114,6 +114,10 @@ const (
 	HostAccessCapability = "capability"
 	HostAccessDevice     = "device"
 	HostAccessNamespace  = "namespace"
+	// HostAccessPeripheral is a WebAssembly module's peripheral grant
+	// (WasmModule.Grants, Detail the grant as written); only
+	// Configuration.HostAccess reports it.
+	HostAccessPeripheral = "peripheral"
 )
 
 // ExtraHost is one extra hosts-file entry (compose extra_hosts).
@@ -773,7 +777,14 @@ func (s ServiceSet) HostAccess() []HostAccessUse {
 }
 
 // HostAccess returns the host access uses of a single-service (v1)
-// configuration; they are all Legacy. Service is empty.
+// configuration, Service empty: the Legacy namespace and device mount uses,
+// then the WebAssembly module's peripheral grants in their order.
 func (c Configuration) HostAccess() []HostAccessUse {
-	return append(namespaceUses(c.Options), deviceMountUses("", c.Mounts)...)
+	out := append(namespaceUses(c.Options), deviceMountUses("", c.Mounts)...)
+	if c.Module != nil {
+		for _, g := range c.Module.Grants {
+			out = append(out, HostAccessUse{Kind: HostAccessPeripheral, Detail: g})
+		}
+	}
+	return out
 }

@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/AdmrlOS/edgewire"
+	"github.com/qdynamicsco/admrl-cli/pkg/api"
 	"github.com/qdynamicsco/admrl-cli/pkg/ewtrust"
 	"github.com/spf13/pflag"
 )
 
 type edgewireFlags struct {
 	df                                                        docFlags
-	verbose, relay, direct, publicKeys                        bool
+	verbose, relay, direct, publicKeys, noWait                bool
 	preset, liveness, prio, cc                                string
 	rate                                                      int
 	keepalive, disconnectedMin, disconnectedMax, restartGrace time.Duration
@@ -119,6 +120,7 @@ func (f *edgewireFlags) bind(fs *pflag.FlagSet) {
 	fs.StringVar(&f.prio, "priority", "normal", "priority: low, normal or high")
 	fs.StringVar(&f.cc, "cc", "bbr", "congestion controller: bbr or cubic")
 	fs.IntVar(&f.rate, "rate", 0, "local egress rate cap in Mbps (0 = signed limit)")
+	fs.BoolVar(&f.noWait, "no-wait", false, noWaitHelp)
 }
 
 // edgewireCmd runs `admrl edgewire ...` through the command tree.
@@ -146,7 +148,19 @@ func (e *Env) edgewireOpen(ctx context.Context, mode string, f *edgewireFlags, p
 	if err != nil {
 		return err
 	}
-	sdk := edgewire.NewClient(edgewire.ClientOptions{TrustJSON: roots, HTTPClient: c.HTTP})
+	// A held open is waited for below the SDK (session_held.go); the
+	// transport bounds each request as the client's timeout did.
+	hold := &heldSDK{e: e, c: c, ctx: ctx, base: cmpTransport(c.HTTP), noWait: f.noWait, token: func(ctx context.Context) (string, func(), error) {
+		t, tid, _, err := c.ExchangeEdgeWireToken(ctx, api.EdgeWireScope{Devices: []string{id}, TTLSeconds: 900})
+		return t, func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			_ = c.RevokeEdgeWireToken(rctx, tid)
+			cancel()
+		}, err
+	}}
+	hc := *c.HTTP
+	hc.Transport, hc.Timeout = hold, 0
+	sdk := edgewire.NewClient(edgewire.ClientOptions{TrustJSON: roots, HTTPClient: &hc})
 	defer sdk.Close()
 	o.DeviceID, o.OrgID, o.Service = id, e.orgID(c.OrgID), pos[1]
 	o.Credential, o.APIURL, o.Client = c.Token, c.BaseURL, sdk
@@ -156,6 +170,9 @@ func (e *Env) edgewireOpen(ctx context.Context, mode string, f *edgewireFlags, p
 	}
 	o.Logger = slog.New(sdkLog{Handler: slog.NewTextHandler(e.stderr, &slog.HandlerOptions{Level: level}), e: e, verbose: level == slog.LevelDebug})
 	remote, err := edgewire.Open(ctx, o)
+	if herr := hold.take(); herr != nil && err != nil {
+		return herr
+	}
 	if err != nil {
 		return sdkError(err)
 	}
@@ -210,6 +227,9 @@ func (e *Env) edgewireOpen(ctx context.Context, mode string, f *edgewireFlags, p
 					end := context.AfterFunc(runCtx, func() { local.Close() })
 					defer end()
 					r, err := edgewire.Open(runCtx, o)
+					if herr := hold.take(); herr != nil && err != nil {
+						err = herr
+					}
 					if err != nil {
 						fmt.Fprintf(e.stderr, e.name()+": open service: %v\n", sdkError(err))
 						return

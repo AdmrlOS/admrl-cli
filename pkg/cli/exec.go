@@ -87,6 +87,7 @@ type execFlags struct {
 	natsURL string
 	stdinOn bool
 	ttyOn   bool
+	noWait  bool
 	lan     LANFlags
 }
 
@@ -99,6 +100,7 @@ func (f *execFlags) bind(fs *pflag.FlagSet) {
 	fs.BoolVar(&f.direct, "direct", false, "fail rather than relay")
 	fs.StringVar(&f.natsURL, "nats", "", "mesh URL override (debugging)")
 	_ = fs.MarkHidden("nats")
+	fs.BoolVar(&f.noWait, "no-wait", false, noWaitHelp)
 	f.lan.Bind(fs)
 }
 
@@ -242,7 +244,7 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 	}
 	rs, err := e.openRescue(ctx, RescueOpen{
 		API: f.df.api, Org: f.df.org, NoLogin: f.df.noLogin, Device: deviceArg, Application: kind.Application, Service: f.service,
-		LAN: f.lan, Issue: issue, Verbose: f.verbose, IssueTTL: kind.LANTTL,
+		LAN: f.lan, Issue: issue, Verbose: f.verbose, IssueTTL: kind.LANTTL, NoWait: f.noWait,
 		Options: sshproxy.Options{Mode: mode, NATSURL: f.natsURL, Log: logger, Debug: f.verbose, Quiet: true, Name: "exec"},
 	})
 	if err != nil {

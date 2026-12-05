@@ -140,7 +140,8 @@ environment). JSON and YAML output, and the data streams of `exec`, `shell` and
 | 5 | held for organisation approval and not signed here (see "When a fleet is under customer-held control") |
 | 6 | held, signed here; the key set needs more signatures (a proposal was written) |
 | 7 | the device refused the organisation approval its message carried: a document write (`edit`, `apply`, `move`, `override`) was stored but the device does not run it, or a command was not done; the reason is explained |
-| 130 | interrupted with Ctrl-C (nothing is printed) |
+| 8 | `--no-wait`: the session was held for the organisation's approval and nothing was opened (see "Held sessions") |
+| 130 | interrupted with Ctrl-C (nothing is printed, except for a held session: that its item was withdrawn, or how to withdraw it) |
 | `exec`, `shell`, `dev run` | the command's own code; `128+N` if killed by signal N; `127` no shell in the container; `125` the session itself failed |
 | `dev` | `3` device busy, `4` session expired |
 
@@ -465,11 +466,12 @@ local chain, and says when it had no chain to check against.
 
 ### Approving pending items
 
-In a fleet that follows a key set, Admiral holds each config change, command
-and release (agent or OS update) for a device as a pending item until your keys
-approve it (in `enforce` it is not sent before; in `observe` it is sent and the
-item records that nobody approved it). `admrl approve` signs approvals over the
-exact content.
+In a fleet that follows a key set, Admiral holds each config change, command,
+release (agent or OS update), trust change and session for a device as a
+pending item until your keys approve it (in `enforce` it is not sent before; in
+`observe` it is sent and the item records that nobody approved it). `admrl
+approve` signs approvals over the exact content. `list` and `sign --all` take
+`--class config|command|release|trust|session`.
 
 ```sh
 admrl approve list
@@ -525,6 +527,42 @@ the CLI does not. The outline shows component, version, sequence, target,
 architecture, board file, media and file hashes, the signers that verified with
 their roles and the release log index.
 
+**Trust items** (class `trust`, kind `trust`, subject class `onboard`, subject
+`device-auth/v2/onboard` or `device-auth/v2/renew`). The bytes are the trust
+view of the device's onboard or renew reply (`orgcontrol.TrustView`: the reply
+without its JWT, the device's own identity and secret, update selection,
+certificates and other material a device takes without approval). The bytes
+must be a canonical view (the view of themselves, byte for byte); the content
+is computed with `orgcontrol.TrustContent` (sha256 of
+`admiral-trust-content/v1\n` and the view) and a difference from the API's is
+a MISMATCH. The outline names every entry: hub URLs and endpoints in full;
+access keys, EdgeWire issuer keys and directly trusted keys by kid, scope and
+the first 16 hex of the sha256 of each key; certificates by subject, signer,
+expiry and fingerprint; EdgeWire trust roots by kid; a key this admrl does not
+know by name and fingerprint. It is compared with the last trust content this
+machine approved for the device, kept at
+`<keys>/journal/<org>/<name>.trust/<device>.cbor` (0600, written after signing
+and before the approval leaves): `first approval for this device`, `the same
+content ... (asked again)` or the entries removed (`-`) and added (`+`). A
+damaged baseline file refuses the item until it is repaired or removed
+knowingly. The device asks for the approval again about every 10 minutes
+and keeps its current trust material until then.
+
+**Session items** (class `session`, kind `body`, subject class
+`ew.<application>`, subject `cmd.<device>.ew.open`). The bytes are the
+EdgeWire open request, the signed grant `{kid, grant, sig_ed25519,
+sig_mldsa65}`, decoded strictly with the EdgeWire platform's decoder for the
+application (`workload-forward`: customer grants; `admin-ssh`, `admin-debug`,
+`workload-exec`, `workload-dev`, `workload-files`: rescue grants); another
+application is refused. The content is `orgcontrol.SessionContent` (sha256 of
+the grant bytes). The grant must name the API's device, the key set's
+organisation and the subject class's application. The outline shows
+application, principal, device, targets, the client key's hybrid identity hash,
+the grant's validity in local time and the time left. The statement never
+outlives the grant (it ends at the grant's `exp` when that is sooner than the
+lifetime), a grant that has expired is not signed, and the device takes one
+approval for one session.
+
 **Sequence floor.** Signing a release appends `{"fleet", "component",
 "sequence", "at"}` to `<keys>/journal/<org>/<name>.release-floor` (0600,
 append-only, synced before the approval leaves). A release whose sequence is
@@ -552,8 +590,10 @@ characters) or a byte of invalid UTF-8 is shown as a Go escape such as
 terminal. JSON output is escaped by JSON itself.
 
 **Lifetimes.** One statement per class: commands 30 minutes by default, config
-7 days, releases 30 days; `--ttl` or the policy's `lifetime` changes it, never
-above the class maximum (1 hour, 30 days, 1 year). A delegate's approval also
+7 days, releases 30 days, trust 30 days, sessions 1 hour (and never past the
+grant); `--ttl` or the policy's `lifetime` changes it, never above the class
+maximum (commands and sessions 1 hour, config 30 days, releases and trust 1
+year). A delegate's approval also
 ends with its delegation. 30 days for a release covers a staged rollout and
 devices that come online late, and a release that should no longer be
 installed stops being installable within a month.
@@ -562,7 +602,10 @@ installed stops being installable within a month.
 above with `kind` `approval`, signed by the first signer); each other signer runs
 `admrl approve sign FILE`, which fetches every item's bytes itself and refuses
 the whole proposal when one item does not match; then `admrl approve submit
-FILE`. Extra fields of an approval proposal:
+FILE`. Signing or submitting a proposal needs a verified chain on that
+machine: without one both refuse (nothing signed or uploaded) and name `admrl
+control verify --name NAME`, which takes the API's chain once and prints its
+fingerprint to compare with a signer who holds it. Extra fields of an approval proposal:
 
 | Field | |
 |---|---|
@@ -618,6 +661,16 @@ by default):
     "targets": ["jetson-orin", "x86-64"],
     "min_age": "24h",
     "lifetime": "720h"
+  },
+  "trust": {
+    "allow_changes": false,
+    "lifetime": "720h"
+  },
+  "session": {
+    "applications": ["workload-exec", "workload-forward"],
+    "principals": ["service_account:3f1c0c55-1d1e-4b3a-9c8e-0a1b2c3d4e5f"],
+    "targets": ["*"],
+    "lifetime": "1h"
   }
 }
 ```
@@ -638,7 +691,13 @@ by default):
 | `release.components` | the components allowed (`initram`, `system`) |
 | `release.targets` | a statement that names a target must name a listed one (`["*"]`: any); a statement without a target (the agent) needs none. The statement carries no channel, so channels cannot be chosen here |
 | `release.min_age` | `watch` signs a release only once it has listed it for this long (Go duration), counted from the first poll of this run that saw it: a restart starts the wait again, so it only gets longer. `approve sign --policy` refuses a release under a `min_age` |
-| `config.lifetime`, `command.lifetime`, `release.lifetime` | the statement lifetime (Go duration) |
+| `trust` | absent: no trust item is allowed. Present: only trust content equal to the last one this machine approved for the device (an approval asked again after it lapsed) |
+| `trust.allow_changes` | also changed trust content and a device's first one; the baseline is updated as when a person signs |
+| `session` | absent: no session item is allowed. Each list below is required; `["*"]` alone allows any |
+| `session.applications` | the grant's application: `workload-forward`, `admin-ssh`, `admin-debug`, `workload-exec`, `workload-dev`, `workload-files` |
+| `session.principals` | the grant's principal, `user:<id>` or `service_account:<id>` |
+| `session.targets` | every target the grant names must be listed |
+| `config.lifetime`, `command.lifetime`, `release.lifetime`, `trust.lifetime`, `session.lifetime` | the statement lifetime (Go duration) |
 
 Every refusal names its rule, for example `refused by policy rule
 "command.operations": operation "shutdown" of device.control is not allowed`.
@@ -702,6 +761,69 @@ Other reasons are printed as the device gave them.
 
 An approval this machine signed and could not upload is uploaded again from
 the journal on the next run, never signed twice.
+
+#### Held sessions
+
+Every command that opens a session through Admiral (`exec`, `shell`, `dev`,
+`cp`, `edgewire forward`, `edgewire stdio`, and the sessions of programs that
+embed the tree through `Env.OpenRescue`) may be answered 202
+`pending_approval`: the session waits for the organisation's
+approval of its grant. The CLI prints one line to stderr,
+
+```
+admrl: held for the organisation's approval: session item ITEM; approve it with 'admrl approve sign ITEM --name NAME'; waiting (Ctrl-C stops)
+```
+
+and sends the same request again with `"pending_id": "ITEM"` and the same
+client and NATS keys (they live only in this process's memory and are never
+written to disk), every 3 seconds for the first minute and every 15 seconds
+after that; a 202 means still waiting. A resume the API does not decide (no
+answer at all, a 502 or 504, or a 503 without an approval gate code) also
+means still waiting: the CLI says once that it got no answer and keeps trying
+on the same schedule. The wait ends when the session opens, when the API
+answers that the item is closed or refused, after one hour (the longest a
+session grant lives) or on Ctrl-C (exit 130). An API without held sessions
+answers 200 as before and nothing changes. For `dev` the line comes from the
+background session and is shown by `dev start`. `--no-wait` (on each of
+these commands; `Env.OpenRescue` takes `RescueOpen.NoWait`) exits at once
+with code 8.
+
+Only the waiting process holds the session's client key, so an item it gives
+up on (`--no-wait`, Ctrl-C, the one-hour bound, or another definite answer
+while waiting, such as a 500) can never open a session. The CLI then withdraws
+it itself (`POST /v1/control/sets/NAME/pending/ITEM/withdraw`, at most 3
+seconds) and says `session item ITEM withdrawn`; when that does not succeed
+it prints `admrl approve withdraw ITEM --name NAME` instead. It does not
+withdraw after a 404, 409 or a 503 with an approval gate code: the item is
+gone or closed, or nothing was held. Exit codes are the same either way.
+
+| Answer | What the CLI says |
+|---|---|
+| 404 `pending_not_found` | the API holds no session item of this device for you (another user's or another device's item, or gone): run the command again. A resume by another principal gets this answer even while the item is pending |
+| 409 `pending_not_open`, `state` `sent` | its approval was already used to open a session (one approval opens one session) |
+| `failed` | the device did not take it (`admrl approve status ITEM`) |
+| `expired` | its grant ended before it was approved |
+| `withdrawn` | it was withdrawn |
+| `superseded` | a newer item replaced it |
+| 409 `device_refused_approval` | the device refused the approval; the reason table above applies (exit 7) |
+| 503 `pending_queue_full` | the organisation's queue of items waiting for approval is full: nothing was recorded |
+| 503 `approval_check_unavailable` | the approval check is unavailable; run the command again shortly |
+| no answer, 502, 504, 503 without one of these codes (on a resume) | said once (`the API gave no answer about session item ITEM ...; still waiting, trying again`); the wait goes on |
+
+Each of these ends the command; nothing is sent again.
+
+**LAN.** A fleet that enforces customer-held control has its devices refuse
+LAN and rescue LAN sessions, and the API answers 409 `control_enforced` for
+their credentials. `admrl rescue lan issue` says so in those words. The
+automatic rescue LAN credential that `--lan auto` keeps after an online session
+is then not kept: the CLI says once that the device's sessions use the cloud
+(held as above), and drops the device's stored credentials so `--lan auto` does
+not try them.
+
+**Read-back.** `admrl control verify` prints, for each device whose trust
+material waits for approval (`trust_pending` in the API's device list), the
+item and `admrl approve sign ITEM --name NAME`; `--json` carries it as
+`trust_pending`.
 
 ## Development
 

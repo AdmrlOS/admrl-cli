@@ -618,6 +618,19 @@ func TestApproveProposalTwoOfThree(t *testing.T) {
 	it.Leaf = hex.EncodeToString(leaf[:])
 	af.mu.Unlock()
 	before, _ := os.ReadFile(prop)
+	// bob holds no chain: signing a proposal never takes the API's first
+	// copy either (item E); the file stays as it was.
+	if code, _, e := b.approve("yes\n", "sign", prop); code != 1 || !strings.Contains(e, "this machine holds no verified chain of key set default") ||
+		!strings.Contains(e, "nothing was signed") || !strings.Contains(e, "'admrl control verify --name default'") {
+		t.Fatalf("sign without a chain: %d %s", code, e)
+	}
+	if _, err := os.Stat(filepath.Join(b.keys, "chains")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sign took a chain: %v", err)
+	}
+	if after, _ := os.ReadFile(prop); !bytes.Equal(before, after) {
+		t.Fatal("signed a proposal without a verified chain")
+	}
+	b.ok("verify")
 	code, out, e = b.approve("yes\n", "sign", prop)
 	if code != 1 || !strings.Contains(out, "MISMATCH: the proposal's content hash or leaf") || !strings.Contains(e, "1 of 3 items do not check out") {
 		t.Fatalf("changed item: %d %s %s", code, out, e)

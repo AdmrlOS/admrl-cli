@@ -39,6 +39,7 @@ type devFlags struct {
 	verbose bool
 	json    bool
 	natsURL string
+	noWait  bool
 	lan     LANFlags
 }
 
@@ -50,6 +51,7 @@ func (f *devFlags) bind(fs *pflag.FlagSet) {
 	fs.BoolVar(&f.json, "json", false, "print one JSON object per line on stdout (human output goes to stderr)")
 	fs.StringVar(&f.natsURL, "nats", "", "mesh URL override (debugging)")
 	_ = fs.MarkHidden("nats")
+	fs.BoolVar(&f.noWait, "no-wait", false, noWaitHelp)
 	f.lan.Bind(fs)
 }
 
@@ -274,6 +276,7 @@ func (e *Env) devStart(ctx context.Context, f *startFlags, args []string) error 
 		return err
 	}
 	defer logf.Close()
+	logStart, _ := logf.Seek(0, io.SeekEnd)
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -289,7 +292,7 @@ func (e *Env) devStart(ctx context.Context, f *startFlags, args []string) error 
 
 	wctx, stop := context.WithCancel(ctx)
 	defer stop()
-	watching := false
+	watching, heldShown := false, false
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for ; ; <-tick.C {
@@ -300,6 +303,12 @@ func (e *Env) devStart(ctx context.Context, f *startFlags, args []string) error 
 		case <-exited:
 			return daemonFailure(dir)
 		default:
+		}
+		if !heldShown { // the daemon's session waits for the organisation's approval
+			if l := heldLogLine(filepath.Join(dir, "daemon.log"), logStart); l != "" {
+				heldShown = true
+				fmt.Fprintln(e.stderr, l)
+			}
 		}
 		r, err := devsync.Ask(ctx, sock, devsync.Request{Op: "status"}, nil)
 		if err != nil {
@@ -321,6 +330,23 @@ func (e *Env) devStart(ctx context.Context, f *startFlags, args []string) error 
 			return nil
 		}
 	}
+}
+
+// heldLogLine is the daemon's line saying its session is held for the
+// organisation's approval, written to its log after offset from, or "".
+func heldLogLine(path string, from int64) string {
+	f, err := os.Open(path) // #nosec G304 -- our state dir
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.NewSectionReader(f, from, 64<<10))
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.Contains(l, ": held for the organisation's approval: ") {
+			return l
+		}
+	}
+	return ""
 }
 
 // daemonFailure reads the error the daemon left behind.

@@ -33,13 +33,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const approveLong = `Approve the config, command and release items Admiral holds for devices whose fleet
-follows a key set ('admrl control'). Each item is fetched as the exact bytes the
+const approveLong = `Approve the config, command, release, trust and session items Admiral holds for
+devices whose fleet follows a key set ('admrl control'). Each item is fetched as the exact bytes the
 device would get; the CLI decodes and hashes them itself, shows what they do and
 signs only that. What the API says about an item is checked against the bytes; a
 mismatch is shown and the item is never signed. A release statement is signed
 only when Admiral's signatures verify against the release keys compiled into
-this admrl for the API's environment (production or staging).
+this admrl for the API's environment (production or staging). A trust item is
+the trust material of a device's onboard or renew reply, compared with the last
+one this machine approved for the device; a session item is the signed grant of
+a session someone asked to open, and its approval never outlives the grant.
 
 Sign as a signer of the key set (threshold 1 uploads at once; a higher threshold
 writes a proposal file that the other signers check and sign), or as a delegate
@@ -71,7 +74,7 @@ func (e *Env) approveGroup() *cobra.Command {
 	}
 	lf.df.bind(list.Flags(), flagsDoc)
 	nameFlag(list, &lf.name)
-	list.Flags().StringVar(&lf.class, "class", "", "config, command or release")
+	list.Flags().StringVar(&lf.class, "class", "", "config, command, release, trust or session")
 	list.Flags().StringVar(&lf.device, "device", "", "device `name or id`")
 	list.Flags().StringVar(&lf.fleet, "fleet", "", "fleet `name or id`")
 	list.Flags().StringVar(&lf.state, "state", "pending", "pending, approved, sent, failed, expired, superseded or withdrawn")
@@ -121,7 +124,7 @@ func (e *Env) approveGroup() *cobra.Command {
 	gf.df.bind(sign.Flags(), flagsDoc)
 	nameFlag(sign, &gf.name)
 	sign.Flags().BoolVar(&gf.all, "all", false, "every pending item that matches --class, --device and --fleet")
-	sign.Flags().StringVar(&gf.class, "class", "", "with --all: config, command or release")
+	sign.Flags().StringVar(&gf.class, "class", "", "with --all: config, command, release, trust or session")
 	sign.Flags().StringVar(&gf.device, "device", "", "with --all: device `name or id`")
 	sign.Flags().StringVar(&gf.fleet, "fleet", "", "with --all: fleet `name or id`")
 	sign.Flags().StringVar(&gf.kid, "kid", "", "signer key to sign with (default: the only one here)")
@@ -192,7 +195,7 @@ func (e *Env) approveGroup() *cobra.Command {
 	wdf.df.bind(withdraw.Flags(), flagsDoc)
 	nameFlag(withdraw, &wdf.name)
 
-	g := group("approve", "approve pending config, command and release items with your keys", approveLong,
+	g := group("approve", "approve pending config, command, release, trust and session items with your keys", approveLong,
 		lines("  admrl approve list",
 			"  admrl approve show 0c5e4b1a-1f2d-4e5f-8a9b-0c1d2e3f4a5b",
 			"  admrl approve sign --all --class command",
@@ -201,7 +204,7 @@ func (e *Env) approveGroup() *cobra.Command {
 	return g
 }
 
-var approveClasses = []string{core.ClassConfig, core.ClassCommand, core.ClassRelease}
+var approveClasses = []string{core.ClassConfig, core.ClassCommand, core.ClassRelease, core.ClassTrust, core.ClassSession}
 
 var itemStates = []string{"pending", "approved", "sent", "failed", "expired", "superseded", "withdrawn"}
 
@@ -506,6 +509,9 @@ func (a *approver) refuse(ci *checkedItem) string {
 	case !now.Before(ci.v.ExpiresAt):
 		return "the item expired at " + ci.v.ExpiresAt.UTC().Format(time.RFC3339)
 	}
+	if r := sessionRefusal(ci, now); r != "" {
+		return "cannot approve: " + r
+	}
 	if a.deleg != nil {
 		if err := a.deleg.Covers(ci.v.Class, ci.fleet, now, true); err != nil {
 			return fmt.Sprintf("refused: delegation %s does not allow it (%v); a device would refuse it too", a.deleg.ID, err)
@@ -528,7 +534,9 @@ func (a *approver) check(ctx context.Context, id string) (*checkedItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	return checkItemAt(v, a.ctl, a.c.BaseURL), nil
+	ci := checkItemAt(v, a.ctl, a.c.BaseURL)
+	localLines(a.keys, a.ctl, ci, a.e.now())
+	return ci, nil
 }
 
 // leafRef is one leaf as signed: enough to build and verify its header.
@@ -537,6 +545,8 @@ type leafRef struct {
 	Content                             [32]byte
 	Index                               uint64
 	Path                                [][]byte
+	// NotAfter caps the statement's end (a session item's grant); zero: none.
+	NotAfter time.Time
 }
 
 // statement builds the statement of class over refs' leaves (in order) and
@@ -564,6 +574,14 @@ func (a *approver) statement(class string, refs []leafRef, ttl time.Duration) ([
 	exp := now.Add(ttl)
 	if a.deleg != nil && a.deleg.NotAfter.Before(exp) {
 		exp = a.deleg.NotAfter // a delegate's approval stops at its delegation's end anyway
+	}
+	for _, r := range refs {
+		if !r.NotAfter.IsZero() && r.NotAfter.Before(exp) {
+			exp = r.NotAfter // never outlive a session's grant
+		}
+	}
+	if !now.Before(exp) {
+		return nil, fmt.Errorf("the %s statement would end at %s, before it starts: nothing signed", class, exp.Format(time.RFC3339))
 	}
 	nonce := make([]byte, core.NonceSize)
 	if _, err := rand.Read(nonce); err != nil {
@@ -609,14 +627,18 @@ func (a *approver) verifyAndUpload(ctx context.Context, class string, stmt []byt
 }
 
 func refOf(ci *checkedItem) leafRef {
-	return leafRef{ID: ci.v.ID, DeviceID: ci.v.DeviceID, FleetID: ci.fleet, SubjectClass: ci.v.SubjectClass, Content: ci.content}
+	r := leafRef{ID: ci.v.ID, DeviceID: ci.v.DeviceID, FleetID: ci.fleet, SubjectClass: ci.v.SubjectClass, Content: ci.content}
+	if ci.session != nil {
+		r.NotAfter = ci.session.exp
+	}
+	return r
 }
 
 // ---- list, show, status ----
 
 func (e *Env) approveList(ctx context.Context, keysFlag string, f *approveListFlags) error {
 	if f.class != "" && !slices.Contains(approveClasses, f.class) {
-		return usageErr("--class %q: use config, command or release", f.class)
+		return usageErr("--class %q: use config, command, release, trust or session", f.class)
 	}
 	if !slices.Contains(itemStates, f.state) {
 		return usageErr("--state %q: use %s", f.state, strings.Join(itemStates, ", "))
@@ -700,6 +722,7 @@ func (e *Env) approveShow(ctx context.Context, keysFlag string, f *ctlReadFlags,
 		return err
 	}
 	ci := checkItemAt(v, ctl, c.BaseURL)
+	localLines(keys, ctl, ci, e.now())
 	var earlier []string
 	if ci.ok() && v.Kind == kindBundle {
 		earlier = e.earlierBundle(ctx, c, lc, ci)
@@ -1113,7 +1136,8 @@ func (e *Env) approveSign(ctx context.Context, keysFlag string, f *approveSignFl
 	}
 	var parts []string
 	for _, cl := range classes {
-		parts = append(parts, fmt.Sprintf("%d %s (valid %s)", len(byClass[cl]), cl, ttls[cl]))
+		grantEnd := map[bool]string{true: ", never past the earliest grant's end"}[cl == core.ClassSession]
+		parts = append(parts, fmt.Sprintf("%d %s (valid %s%s)", len(byClass[cl]), cl, ttls[cl], grantEnd))
 	}
 	fmt.Fprintln(e.stdout, outlineNote(e.name()))
 	fmt.Fprintf(e.stdout, "Approve %s as %s?\n", strings.Join(parts, " and "), a.key.KID())
@@ -1156,8 +1180,8 @@ func (e *Env) signBatches(ctx context.Context, a *approver, byClass map[string][
 			if err != nil {
 				return files, err
 			}
-			if err := recordReleases(a.keys, a.ctl, e.now(), chunk); err != nil {
-				return files, err // never let a release leave without raising the floor
+			if err := recordSigned(a.keys, a.ctl, e.now(), chunk); err != nil {
+				return files, err // never let a release leave without raising the floor, a trust item without its baseline
 			}
 			if proposals {
 				p, err := e.writeApprovalProposal(a, stmt, sigs, refs, chunk, out(chunk[0]))
@@ -1263,11 +1287,11 @@ func (e *Env) writeApprovalProposal(a *approver, stmt []byte, sigs []sigverify.S
 }
 
 // proposalSetup reads an approval proposal and checks it against this
-// machine's verified chain: same key set, same version, newest version.
-// adopt lets a machine without a chain take the API's first copy (a
-// signer, who is told to compare its fingerprint); without adopt such a
-// machine is refused.
-func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path string, adopt bool) (*controlProposal, *approver, error) {
+// machine's verified chain: same key set, same version, newest version. A
+// machine without a chain is refused (signing or submitting): the API's
+// first copy would be the very thing the proposal's signatures are checked
+// against. verb is what was not done ("signed", "uploaded").
+func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path, verb string) (*controlProposal, *approver, error) {
 	cp, err := readProposal(path)
 	if err != nil {
 		return nil, nil, err
@@ -1287,18 +1311,15 @@ func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path st
 	if err != nil {
 		return nil, nil, err
 	}
-	lc, err := e.syncChain(ctx, c, keys, ctl, adopt)
+	lc, err := e.syncChain(ctx, c, keys, ctl, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	if lc.set == nil && !adopt {
-		_, name := splitControl(ctl)
-		return nil, nil, fmt.Errorf("this machine holds no verified chain of key set %s, so it cannot check the proposal's signatures: nothing was uploaded. "+
-			"Establish the chain with '%s control verify --name %s' (it takes the API's chain once and prints its fingerprint: compare it with a signer who holds the chain), then submit again",
-			name, e.name(), name)
-	}
 	if lc.set == nil {
-		return nil, nil, noKeySet(ctl)
+		_, name := splitControl(ctl)
+		return nil, nil, fmt.Errorf("this machine holds no verified chain of key set %s, so it cannot check the proposal's key set and signatures: nothing was %s. "+
+			"Establish the chain with '%s control verify --name %s' (it takes the API's chain once and prints its fingerprint: compare it with a signer who holds the chain), then run this again",
+			name, verb, e.name(), name)
 	}
 	v := cp.st.SetVersion
 	if v > lc.set.Version || !bytes.Equal(lc.elems[v-1].Doc, cp.prev.Doc) {
@@ -1314,7 +1335,7 @@ func (e *Env) proposalSetup(ctx context.Context, df *docFlags, keysFlag, path st
 }
 
 func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *approveSignFlags, path string) error {
-	cp, a, err := e.proposalSetup(ctx, &f.df, keysFlag, path, true)
+	cp, a, err := e.proposalSetup(ctx, &f.df, keysFlag, path, "signed")
 	if err != nil {
 		return err
 	}
@@ -1379,7 +1400,7 @@ func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *appro
 	if err != nil {
 		return err
 	}
-	if err := recordReleases(a.keys, a.ctl, e.now(), checked); err != nil {
+	if err := recordSigned(a.keys, a.ctl, e.now(), checked); err != nil {
 		return err
 	}
 	after, ready := cp.sigState()
@@ -1400,7 +1421,7 @@ func (e *Env) approveSignProposal(ctx context.Context, keysFlag string, f *appro
 }
 
 func (e *Env) approveSubmit(ctx context.Context, keysFlag string, df *docFlags, path string) error {
-	cp, a, err := e.proposalSetup(ctx, df, keysFlag, path, false)
+	cp, a, err := e.proposalSetup(ctx, df, keysFlag, path, "uploaded")
 	if err != nil {
 		return err
 	}
@@ -1646,7 +1667,7 @@ func (w *watcher) signBatch(ctx context.Context, class string, cis []*checkedIte
 	if err != nil {
 		return err
 	}
-	if err := recordReleases(a.keys, a.ctl, w.e.now(), cis); err != nil {
+	if err := recordSigned(a.keys, a.ctl, w.e.now(), cis); err != nil {
 		return err
 	}
 	en := journalOf(a, w.e.now(), class, stmt, sigs, refs)

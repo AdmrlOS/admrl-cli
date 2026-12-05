@@ -181,6 +181,8 @@ func (c *Client) doAs(ctx context.Context, bearer string, hdr map[string]string,
 				e.Code = d.Error
 			}
 		}
+		// The refusal's details (a held session's state, a device's reason).
+		_ = json.Unmarshal(env.Data, &e.Data)
 		return e
 	}
 	if h := heldAnswer(method, resp.StatusCode, resp.Header, raw); h != nil {
@@ -259,6 +261,10 @@ func (c *Client) Logout(ctx context.Context) error {
 type SessionKeys struct {
 	NATS   string
 	Client identity.PublicKey
+	// PendingID resumes a session the organisation's key set held for
+	// approval (the id of the 202 answer's pending item): the request is
+	// sent again with the same keys and pending_id. Empty for a new session.
+	PendingID string
 }
 
 // SSHSession is the credential of one remote session (the common shape of
@@ -351,13 +357,16 @@ type remoteSessionRequest struct {
 	// answers 409 client_upgrade_required, before it signs anything, when the
 	// device's key needs a version not listed.
 	Versions []int `json:"versions"`
+	// PendingID resumes a held session (SessionKeys.PendingID); omitted for
+	// a new one, so the body an older backend reads is unchanged.
+	PendingID string `json:"pending_id,omitempty"`
 }
 
 // rescueGrantVersions are the rescue grant versions the vendored platform reads.
 var rescueGrantVersions = []int{rescue.GrantVersion, rescue.GrantVersionTagged}
 
 func newRemoteSession(deviceID string, k SessionKeys) remoteSessionRequest {
-	return remoteSessionRequest{DeviceID: deviceID, PubKey: k.NATS, ClientPub: newClientPub(k.Client), Versions: rescueGrantVersions}
+	return remoteSessionRequest{DeviceID: deviceID, PubKey: k.NATS, ClientPub: newClientPub(k.Client), Versions: rescueGrantVersions, PendingID: k.PendingID}
 }
 
 // RenewEdgeWire returns a fresh platform rescue grant using the CLI token.

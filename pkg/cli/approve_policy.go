@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AdmrlOS/admiral-edgewire-platform/grant"
 	core "github.com/qdynamicsco/admrl-core/api/orgcontrol"
 )
 
@@ -23,6 +24,11 @@ const (
 	// come online late, short enough that a release Admiral withdraws stops
 	// being installable within a month (class maximum 1 year).
 	defaultReleaseTTL = 30 * 24 * time.Hour
+	// defaultTrustTTL: a device takes trust content at its renewals (about
+	// daily); a lapsed approval is asked again with the same content.
+	defaultTrustTTL = 30 * 24 * time.Hour
+	// defaultSessionTTL: the class maximum; the grant's end caps it anyway.
+	defaultSessionTTL = time.Hour
 )
 
 // Subject classes per class, as the class table of the backend and agent
@@ -41,7 +47,28 @@ type approvePolicy struct {
 	Config   *configPolicy  `json:"config,omitempty"`
 	Command  *commandPolicy `json:"command,omitempty"`
 	Release  *releasePolicy `json:"release,omitempty"`
+	Trust    *trustPolicy   `json:"trust,omitempty"`
+	Session  *sessionPolicy `json:"session,omitempty"`
 	ttl      map[string]time.Duration
+}
+
+// trustPolicy allows trust items: by default only the content this machine
+// approved last for the device, asked again (a lapsed approval).
+type trustPolicy struct {
+	// AllowChanges also signs content that differs from the last approved
+	// one, and a device's first trust content.
+	AllowChanges bool   `json:"allow_changes,omitempty"`
+	Lifetime     string `json:"lifetime,omitempty"`
+}
+
+// sessionPolicy allows session items by application, principal and
+// targets; each list is required, ["*"] allows any.
+type sessionPolicy struct {
+	Applications []string `json:"applications"`
+	Principals   []string `json:"principals"`
+	// Targets: every target of the grant must be listed.
+	Targets  []string `json:"targets"`
+	Lifetime string   `json:"lifetime,omitempty"`
 }
 
 // releasePolicy allows release statements that verified (signatures and log
@@ -112,8 +139,8 @@ func parsePolicy(b []byte) (*approvePolicy, error) {
 			l[i] = strings.ToLower(l[i])
 		}
 	}
-	if p.Config == nil && p.Command == nil && p.Release == nil {
-		return nil, fmt.Errorf("none of config, command and release is set: the policy allows nothing")
+	if p.Config == nil && p.Command == nil && p.Release == nil && p.Trust == nil && p.Session == nil {
+		return nil, fmt.Errorf("none of config, command, release, trust and session is set: the policy allows nothing")
 	}
 	p.ttl = map[string]time.Duration{}
 	var err error
@@ -192,6 +219,38 @@ func parsePolicy(b []byte) (*approvePolicy, error) {
 			r.minAge = d
 		}
 		if p.ttl[core.ClassRelease], err = policyTTL("release.lifetime", r.Lifetime, core.ClassRelease, defaultReleaseTTL); err != nil {
+			return nil, err
+		}
+	}
+	if t := p.Trust; t != nil {
+		if p.ttl[core.ClassTrust], err = policyTTL("trust.lifetime", t.Lifetime, core.ClassTrust, defaultTrustTTL); err != nil {
+			return nil, err
+		}
+	}
+	if sp := p.Session; sp != nil {
+		for _, f := range []struct {
+			name  string
+			list  []string
+			valid func(string) bool
+			what  string
+		}{
+			{"session.applications", sp.Applications, func(s string) bool { return slices.Contains(sessionApps, s) }, "one of " + strings.Join(sessionApps, ", ")},
+			{"session.principals", sp.Principals, grant.ValidPrincipal, "user:ID or service_account:ID"},
+			{"session.targets", sp.Targets, grant.ValidTargetName, "a target name"},
+		} {
+			if len(f.list) == 0 {
+				return nil, fmt.Errorf("%s is empty (\"*\" allows any)", f.name)
+			}
+			if err := wildcardAlone(f.name, f.list); err != nil {
+				return nil, err
+			}
+			for _, x := range f.list {
+				if x != "*" && !f.valid(x) {
+					return nil, fmt.Errorf("%s: %q is not %s", f.name, x, f.what)
+				}
+			}
+		}
+		if p.ttl[core.ClassSession], err = policyTTL("session.lifetime", sp.Lifetime, core.ClassSession, defaultSessionTTL); err != nil {
 			return nil, err
 		}
 	}
@@ -325,10 +384,46 @@ func (p *approvePolicy) allow(ci *checkedItem, now time.Time) string {
 				return rule("release.min_age", "seen %s ago, needs %s", age.Truncate(time.Second), r.minAge)
 			}
 		}
+	case core.ClassTrust:
+		t := p.Trust
+		switch {
+		case t == nil:
+			return rule("trust", "trust items are not allowed")
+		case ci.trust == nil || ci.trust.base == "":
+			return rule("trust", "the trust content was not compared with this machine's last approved one")
+		case ci.trust.base != "same" && !t.AllowChanges:
+			what := "it differs from the last trust content this machine approved for the device"
+			if ci.trust.base == "first" {
+				what = "this machine approved no trust content for the device yet"
+			}
+			return rule("trust.allow_changes", "%s: a person signs it with 'approve sign'", what)
+		}
+	case core.ClassSession:
+		sp, s := p.Session, ci.session
+		switch {
+		case sp == nil:
+			return rule("session", "session items are not allowed")
+		case s == nil:
+			return rule("session", "the grant was not decoded")
+		case !anyOf(sp.Applications, s.app):
+			return rule("session.applications", "application %s is not allowed", s.app)
+		case !anyOf(sp.Principals, s.principal):
+			return rule("session.principals", "principal %s is not allowed", s.principal)
+		}
+		for _, t := range s.targets {
+			if !anyOf(sp.Targets, t) {
+				return rule("session.targets", "target %s is not allowed", t)
+			}
+		}
 	default:
 		return rule("class", "class %s", v.Class)
 	}
 	return ""
+}
+
+// anyOf: list is ["*"] or holds x.
+func anyOf(list []string, x string) bool {
+	return slices.Contains(list, "*") || slices.Contains(list, x)
 }
 
 // imageAllowed is the image rule: an entry "*" allows any reference; an
@@ -381,6 +476,10 @@ func defaultTTL(class string) time.Duration {
 		return defaultCommandTTL
 	case core.ClassRelease:
 		return defaultReleaseTTL
+	case core.ClassTrust:
+		return defaultTrustTTL
+	case core.ClassSession:
+		return defaultSessionTTL
 	}
 	return defaultConfigTTL
 }

@@ -146,6 +146,10 @@ type AutoIssue struct {
 	Chain *rescue.Chain
 	// Debugf logs at debug level; nil discards.
 	Debugf func(format string, args ...any)
+	// Enforced, when set, is called when the API refuses the credential
+	// because the device's fleet enforces customer-held control (409
+	// control_enforced): its devices refuse LAN sessions.
+	Enforced func()
 }
 
 // issueMark is one automatic issue attempt in issued.json.
@@ -235,6 +239,10 @@ func (s *Store) Start(a AutoIssue) *Pending {
 		if id, err := s.Issue(ctx, a.Client, a.Org, api.RescueLANRequest{Devices: []string{strings.ToLower(a.Device)}, Apps: []string{a.App},
 			Services: nonEmpty(a.Service), TTLSeconds: int(a.TTL / time.Second)}, a.Chain); err != nil {
 			debugf("rescue lan: automatic issue for %s %s: %v", a.Device, a.App, err)
+			var ae *api.Error
+			if a.Enforced != nil && errors.As(err, &ae) && ae.Code == "control_enforced" {
+				a.Enforced()
+			}
 		} else {
 			debugf("rescue lan: stored credential %s for %s %s", id, a.Device, a.App)
 		}

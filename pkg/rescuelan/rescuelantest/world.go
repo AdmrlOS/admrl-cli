@@ -79,6 +79,8 @@ type World struct {
 	Issued      atomic.Int32
 	IssueDelay  time.Duration
 	IssueStatus int
+	// IssueCode is the error_code of an IssueStatus answer (default forbidden).
+	IssueCode string
 	// LastIssue is the last issue request body.
 	LastIssue map[string]any
 }
@@ -257,7 +259,7 @@ func (w *World) IssueHandler(adjust func(*rescue.LANCredentialParams)) http.Hand
 		w.Issued.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		w.mu.Lock()
-		delay, status := w.IssueDelay, w.IssueStatus
+		delay, status, code := w.IssueDelay, w.IssueStatus, w.IssueCode
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		w.LastIssue = m
@@ -266,7 +268,10 @@ func (w *World) IssueHandler(adjust func(*rescue.LANCredentialParams)) http.Hand
 			time.Sleep(delay)
 		}
 		if status != 0 {
-			reply(rw, status, "refused", map[string]any{"error_code": "forbidden"})
+			if code == "" {
+				code = "forbidden"
+			}
+			reply(rw, status, "refused", map[string]any{"error_code": code})
 			return
 		}
 		var body struct {

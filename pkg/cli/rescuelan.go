@@ -62,6 +62,9 @@ type RescueOpen struct {
 	IssueTTL time.Duration
 	// Verbose logs the LAN decision and automatic issues to Options.Log.
 	Verbose bool
+	// NoWait ends the open at once (exit 8) when the organisation's
+	// approval holds the session, instead of waiting for it.
+	NoWait bool
 }
 
 // Rescue is an opened rescue session.
@@ -255,7 +258,7 @@ func (e *Env) openCloud(ctx context.Context, r RescueOpen) (*Rescue, error) {
 			apiErr = err
 			return nil, nil, "", err
 		}
-		issue := r.Issue(c)
+		issue := e.heldSessionIssue(c, r.Issue(c), r.NoWait)
 		o := r.Options
 		o.DeviceID, o.Application = id, r.Application
 		if o.RenewCert == nil && o.Renew == nil {
@@ -311,8 +314,9 @@ func (e *Env) openCloud(ctx context.Context, r RescueOpen) (*Rescue, error) {
 		}
 		if es != nil && es.RescueLANAvailable {
 			if ch, err := ewtrust.LoadTrust(); err == nil {
+				dw := rescuelan.Want{Org: sessOrg, Device: id, App: r.Application, Service: lanService}
 				out.pending = store.Start(rescuelan.AutoIssue{Client: c, Org: sessOrg, Device: id, App: r.Application, Service: lanService,
-					TTL: r.IssueTTL, Chain: ch, Debugf: debugf})
+					TTL: r.IssueTTL, Chain: ch, Debugf: debugf, Enforced: func() { e.lanEnforcedAuto(store, dw, ch) }})
 			}
 		}
 	}

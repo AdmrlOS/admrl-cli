@@ -383,7 +383,8 @@ func TestHeldProposalTwoOfThree(t *testing.T) {
 	af := newApproveFake(t)
 	a, b, c := newMachine(t), newMachine(t), newMachine(t)
 	files := keySet(t, 2, a, b, c)
-	c.ok("verify") // the submitter needs a verified chain
+	b.ok("verify") // the signer and the submitter need a verified chain
+	c.ok("verify")
 	t.Chdir(t.TempDir())
 	v := af.add("command", "device.control", kindBody, rollbackCBOR(t, device.OperationRollback, "rootfs", "2.3.1"), testDevice)
 	af.holdOn("POST /v1/devices/"+testDevice+"/rollback", v.ID, "command")

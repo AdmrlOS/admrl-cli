@@ -1253,7 +1253,10 @@ type devicesView struct {
 		AgentVersion    string `json:"agent_version,omitempty"`
 		AgentTooOld     bool   `json:"agent_too_old"`
 		Microcontroller bool   `json:"microcontroller"`
-		Reported        *struct {
+		// TrustPending is the device's open pending trust item while the
+		// key set enforces (absent from an older API).
+		TrustPending string `json:"trust_pending,omitempty"`
+		Reported     *struct {
 			Org         string            `json:"org"`
 			SetVersion  uint64            `json:"set_version"`
 			Fingerprint string            `json:"fingerprint"`
@@ -1413,6 +1416,8 @@ type verifyRow struct {
 	Conditions      []string          `json:"conditions"`
 	AgentTooOld     bool              `json:"agent_too_old"`
 	Microcontroller bool              `json:"microcontroller"`
+	// TrustPending is the device's pending trust item, as the API says.
+	TrustPending string `json:"trust_pending,omitempty"`
 	// Result: match, behind (an older verified version), none (nothing
 	// reported), other_org, unknown_version, wrong_fingerprint.
 	Result string `json:"result"`
@@ -1442,7 +1447,7 @@ func (e *Env) controlVerify(ctx context.Context, keysFlag string, f *ctlReadFlag
 		fleets = dv.Fleets
 		for _, d := range dv.Devices {
 			r := verifyRow{DeviceID: d.DeviceID, Name: d.Name, FleetID: d.FleetID, AgentTooOld: d.AgentTooOld,
-				Microcontroller: d.Microcontroller, Conditions: []string{}, Result: "none"}
+				Microcontroller: d.Microcontroller, Conditions: []string{}, Result: "none", TrustPending: d.TrustPending}
 			for _, cnd := range d.Conditions {
 				r.Conditions = append(r.Conditions, cnd.Type)
 			}
@@ -1516,6 +1521,13 @@ func (e *Env) controlVerify(ctx context.Context, keysFlag string, f *ctlReadFlag
 			}
 			if err := ui.Table(e.stdout, 2, t, nil); err != nil {
 				return err
+			}
+			_, name := splitControl(ctl)
+			for _, r := range rows {
+				if r.TrustPending != "" {
+					fmt.Fprintf(e.stdout, "Trust material for %s waits for approval (item %s; the device takes it within about 10 minutes): %s approve sign %s --name %s\n",
+						inert(orDefault(r.Name, r.DeviceID)), inert(r.TrustPending), e.name(), inert(r.TrustPending), name)
+				}
 			}
 		}
 	}

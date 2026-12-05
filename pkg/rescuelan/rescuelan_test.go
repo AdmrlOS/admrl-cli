@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -329,6 +330,26 @@ func TestAutoIssueRateLimit(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	if f.store.Start(a) != nil {
 		t.Fatal("re-issued while the stored credential is fresh")
+	}
+}
+
+// An automatic issue refused because the fleet enforces customer-held
+// control (409 control_enforced) calls Enforced; any other refusal does not.
+func TestAutoIssueControlEnforced(t *testing.T) {
+	f := newFixture(t)
+	var n atomic.Int32
+	f.w.IssueStatus, f.w.IssueCode = 409, "control_enforced"
+	a := rescuelan.AutoIssue{Client: f.c, Org: org, Device: dev, App: rescue.ApplicationWorkloadExec, Chain: f.ch, Enforced: func() { n.Add(1) }}
+	f.store.Start(a).Wait(5 * time.Second)
+	if n.Load() != 1 {
+		t.Fatalf("enforced called %d times", n.Load())
+	}
+	f.w.IssueStatus, f.w.IssueCode = 403, ""
+	b := a
+	b.App = rescue.ApplicationWorkloadFiles
+	f.store.Start(b).Wait(5 * time.Second)
+	if n.Load() != 1 {
+		t.Fatal("enforced called for another refusal")
 	}
 }
 

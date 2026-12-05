@@ -194,6 +194,8 @@ func (e *Env) rescueAPIError(err error) error {
 		return err
 	}
 	switch ae.Code {
+	case "control_enforced":
+		return errLANEnforced
 	case "no_device_certificate":
 		return errors.New("the device has no LAN certificate yet: it gets one when it is next online with a current agent")
 	case "ttl_too_long":
