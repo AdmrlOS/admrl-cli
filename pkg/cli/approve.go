@@ -290,6 +290,7 @@ type approvalView struct {
 		ExpiresAt    time.Time `json:"expires_at"`
 		Used         bool      `json:"used"`
 		State        string    `json:"state,omitempty"`
+		Path         [][]byte  `json:"path,omitempty"`
 	} `json:"items,omitempty"`
 }
 
@@ -794,6 +795,7 @@ func baselineVerdict(ctx context.Context, c *api.Client, lc *localChain, old *ch
 	leaves := make([][32]byte, av.TreeSize)
 	seen := make([]bool, av.TreeSize)
 	idx, found, n := uint64(0), false, uint64(0)
+	var path [][]byte // the item's inclusion path, when the API returns it
 	for _, it := range av.Items {
 		l, err := hex32(it.Leaf)
 		if err != nil || it.LeafIndex >= av.TreeSize || seen[it.LeafIndex] {
@@ -802,18 +804,21 @@ func baselineVerdict(ctx context.Context, c *api.Client, lc *localChain, old *ch
 		leaves[it.LeafIndex], seen[it.LeafIndex] = l, true
 		n++
 		if strings.EqualFold(it.ItemID, old.v.ID) {
-			idx, found = it.LeafIndex, true
+			idx, found, path = it.LeafIndex, true, it.Path
 		}
 	}
 	switch {
-	case n != av.TreeSize:
+	case path == nil && n != av.TreeSize:
 		return no(fmt.Sprintf("the API returns %d of its %d leaves and no inclusion path", n, av.TreeSize))
 	case !found:
 		return no("the API does not list the item among the approval's leaves")
 	}
-	_, proofs, err := core.BuildTree(leaves)
-	if err != nil {
-		return no(err.Error())
+	if path == nil { // a one-leaf tree, or an older API: rebuild the path from every leaf
+		_, proofs, err := core.BuildTree(leaves)
+		if err != nil {
+			return no(err.Error())
+		}
+		path = proofs[idx].Path
 	}
 	var sd *core.SignedDelegation
 	if av.DelegationID != "" {
@@ -826,7 +831,7 @@ func baselineVerdict(ctx context.Context, c *api.Client, lc *localChain, old *ch
 		}
 	}
 	hdr, err := core.EncodeHeader(&core.Header{Statement: av.Statement, Signatures: av.Signatures, Delegation: sd,
-		LeafIndex: idx, TreeSize: av.TreeSize, Path: proofs[idx].Path})
+		LeafIndex: idx, TreeSize: av.TreeSize, Path: path})
 	if err == nil {
 		_, err = core.Verify(set, hdr, core.Query{DeviceID: old.v.DeviceID, FleetID: old.fleet, Class: old.v.Class,
 			SubjectClass: old.v.SubjectClass, ContentHash: old.content})

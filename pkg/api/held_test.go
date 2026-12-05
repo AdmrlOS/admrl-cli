@@ -25,6 +25,8 @@ func TestHeldAnswerShapes(t *testing.T) {
 		{"pending_approval without envelope", "POST", 202, "", `{"pending_approval":{"id":"` + id + `"}}`, 1},
 		{"document write push header held", "PUT", 200, "held", `{"data":{"kind":"Device"}}`, 0},
 		{"push header held, other case", "PATCH", 200, " Held ", `{}`, 0},
+		{"several held parts", "POST", 202, "",
+			`{"success":true,"code":202,"data":{"pending_approval":{"id":"` + id + `"},"pending_approvals":[{"id":"` + id + `"},{"id":"0c5e4b1a-1f2d-4e5f-8a9b-000000000002"}]}}`, 2},
 		{"adopt body push held", "POST", 200, "", `{"success":true,"data":{"push":"held","adopted":["workload.env"]}}`, 0},
 		{"push sent", "PUT", 200, "sent", `{"data":{"push":"sent"}}`, -1},
 		{"plain success", "POST", 202, "", `{"data":{"status":"accepted"}}`, -1},
@@ -59,10 +61,31 @@ func TestHeldAnswerShapes(t *testing.T) {
 				if !ok || len(h.Items) != tc.items || h.Response == nil || h.Response.Status != tc.status {
 					t.Fatalf("%s: %v %+v", what, err, h)
 				}
-				if tc.items == 1 && h.Items[0].ID != id {
+				if tc.items >= 1 && h.Items[0].ID != id {
 					t.Errorf("%s: item %+v", what, h.Items[0])
 				}
 			}
 		})
+	}
+}
+
+// A held device write names its pending item in headers (a newer API).
+func TestHeldWriteNamesItsItem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(PushHeader, "held")
+		w.Header().Set(PendingHeader, "0c5e4b1a-1f2d-4e5f-8a9b-000000000001")
+		w.Header().Set(PendingControlHeader, "org:plant")
+		_, _ = w.Write([]byte(`{"data":{"kind":"Device"}}`))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Raw(context.Background(), &Request{Method: "PATCH", Path: "/v1/x"})
+	h, ok := AsHeld(err)
+	want := PendingRef{ID: "0c5e4b1a-1f2d-4e5f-8a9b-000000000001", Control: "org:plant", Class: "config"}
+	if !ok || len(h.Items) != 1 || h.Items[0] != want {
+		t.Fatalf("held = %+v (%v), want one item %+v", h, err, want)
 	}
 }

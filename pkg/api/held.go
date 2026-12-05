@@ -11,6 +11,14 @@ import (
 // the push to the device (sent, failed, skipped, unavailable, held).
 const PushHeader = "X-Admrl-Push"
 
+// PendingHeader and PendingControlHeader name the pending item of a document
+// write whose push is held: its id and the key set (control id) to approve
+// it under.
+const (
+	PendingHeader        = "X-Admrl-Pending"
+	PendingControlHeader = "X-Admrl-Pending-Control"
+)
+
 // PendingRef names one pending item of customer-held control: the API holds
 // the device message under ID until the key set Control approves it.
 type PendingRef struct {
@@ -55,7 +63,8 @@ func AsHeld(err error) (*HeldError, bool) {
 // acts (not GET or HEAD), or returns nil:
 //   - data.pending_approval {id, control, class} (HTTP 202, every route that
 //     sends one device message);
-//   - the push header "held" (document writes: the document is stored);
+//   - the push header "held" (document writes: the document is stored), with
+//     the item in the pending headers when the API names it;
 //   - data.push "held" (adopt local override answers in its body).
 func heldAnswer(method string, status int, hdr http.Header, body []byte) *HeldError {
 	if method == http.MethodGet || method == http.MethodHead || status < 200 || status > 299 {
@@ -63,19 +72,30 @@ func heldAnswer(method string, status int, hdr http.Header, body []byte) *HeldEr
 	}
 	resp := &Response{Status: status, Header: hdr, Body: body}
 	var d struct {
-		Pending *PendingRef `json:"pending_approval"`
-		Push    any         `json:"push"`
+		Pending *PendingRef  `json:"pending_approval"`
+		All     []PendingRef `json:"pending_approvals"`
+		Push    any          `json:"push"`
 	}
 	if json.Unmarshal(Unwrap(body), &d) == nil {
 		if d.Pending != nil && d.Pending.ID != "" {
-			return &HeldError{Items: []PendingRef{*d.Pending}, Response: resp}
+			items := []PendingRef{*d.Pending}
+			if len(d.All) > 1 { // a message with several held parts lists them all
+				items = d.All
+			}
+			return &HeldError{Items: items, Response: resp}
 		}
 		if d.Push == "held" {
 			return &HeldError{Response: resp}
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(hdr.Get(PushHeader)), "held") {
-		return &HeldError{Response: resp}
+		h := &HeldError{Response: resp}
+		// A held device write names its item (absent from an older API, and
+		// when the push was held without one).
+		if id := strings.TrimSpace(hdr.Get(PendingHeader)); id != "" {
+			h.Items = []PendingRef{{ID: id, Control: strings.TrimSpace(hdr.Get(PendingControlHeader)), Class: "config"}}
+		}
+		return h
 	}
 	return nil
 }
