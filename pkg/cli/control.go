@@ -682,6 +682,9 @@ func (e *Env) controlSign(ctx context.Context, keysFlag, kid, path string) error
 	if err != nil {
 		return err
 	}
+	if cp.st != nil {
+		return usageErr("%s is an approval proposal: sign it with '%s approve sign %s'", path, e.name(), path)
+	}
 	dir, err := e.controlKeys(keysFlag, false)
 	if err != nil {
 		return err
@@ -995,6 +998,9 @@ func (e *Env) controlSubmit(ctx context.Context, keysFlag string, df *docFlags, 
 	if err != nil {
 		return err
 	}
+	if cp.st != nil {
+		return usageErr("%s is an approval proposal: upload it with '%s approve submit %s'", path, e.name(), path)
+	}
 	if state, ok := cp.sigState(); !ok {
 		return fmt.Errorf("not enough signatures yet: %s", state)
 	}
@@ -1278,6 +1284,9 @@ type ctlStatusOut struct {
 	Verdict     string           `json:"verification"`
 	Fleets      []string         `json:"fleets"`
 	Delegations []delegationView `json:"delegations"`
+	// PendingItems is the number of items waiting for approval, when the
+	// API serves the list.
+	PendingItems *int64 `json:"pending_items,omitempty"`
 }
 
 type ctlSignerOut struct {
@@ -1348,6 +1357,9 @@ func (e *Env) controlStatus(ctx context.Context, keysFlag string, f *ctlReadFlag
 		if err := ctlDo(ctx, c, http.MethodGet, setPath(ctl)+"/delegations", nil, nil, &out.Delegations); err != nil {
 			return controlAPIError(err, "list the delegations of "+ctl)
 		}
+		if n, ok := pendingCount(ctx, c, ctl); ok {
+			out.PendingItems = &n
+		}
 	}
 	now := e.now()
 	for i := range out.Delegations {
@@ -1377,6 +1389,9 @@ func (e *Env) controlStatus(ctx context.Context, keysFlag string, f *ctlReadFlag
 		row("Fleets", "none follow it ('admrl control follow FLEET')")
 	default:
 		row("Fleets", strings.Join(out.Fleets, ", "))
+	}
+	if out.PendingItems != nil {
+		row("Pending", fmt.Sprintf("%d items wait for approval ('%s approve list')", *out.PendingItems, e.name()))
 	}
 	if len(out.Delegations) == 0 {
 		row("Delegations", "none")

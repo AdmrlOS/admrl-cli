@@ -231,13 +231,18 @@ github.com/pion/turn/v5/internal/server
 github.com/pkg/xattr
 # github.com/qdynamicsco/admrl-core v0.1.18
 ## explicit; go 1.27.3
+github.com/qdynamicsco/admrl-core/api/consolecontrol
 github.com/qdynamicsco/admrl-core/api/container
 github.com/qdynamicsco/admrl-core/api/desired
 github.com/qdynamicsco/admrl-core/api/device
+github.com/qdynamicsco/admrl-core/api/deviceexit
+github.com/qdynamicsco/admrl-core/api/diagnostics
 github.com/qdynamicsco/admrl-core/api/envelope
+github.com/qdynamicsco/admrl-core/api/image
 github.com/qdynamicsco/admrl-core/api/imagesig
 github.com/qdynamicsco/admrl-core/api/localmode
 github.com/qdynamicsco/admrl-core/api/mediaindex
+github.com/qdynamicsco/admrl-core/api/memtest
 github.com/qdynamicsco/admrl-core/api/network
 github.com/qdynamicsco/admrl-core/api/orgcontrol
 github.com/qdynamicsco/admrl-core/api/services

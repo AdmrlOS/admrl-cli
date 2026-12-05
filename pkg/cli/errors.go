@@ -99,16 +99,17 @@ func (e *Env) report(cmd *cobra.Command, err error) int {
 		return code
 	}
 
+	// Messages carry server text: escape terminal controls, keep the lines.
 	if msg := err.Error(); msg != "" {
-		fmt.Fprintln(w, prefix, msg)
+		fmt.Fprintln(w, prefix, inertLines(msg))
 	}
 	var ae *api.Error
 	if errors.As(err, &ae) {
 		if ae.Detail != "" && !strings.Contains(err.Error(), ae.Detail) {
-			fmt.Fprintln(w, "  detail:", ae.Detail)
+			fmt.Fprintln(w, "  detail:", inert(ae.Detail))
 		}
 		for _, f := range ae.Fields {
-			fmt.Fprintln(w, "  -", f)
+			fmt.Fprintln(w, "  -", inert(f))
 		}
 	}
 	var xe *exitErr

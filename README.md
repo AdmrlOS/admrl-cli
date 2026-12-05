@@ -72,6 +72,12 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl control verify [--name NAME] [--json]` | what each device of the following fleets reports, compared with the local verified chain; exits 1 when a device reports another key set or organisation (organisation admin) |
 | `admrl control follow FLEET [--name NAME]`<br>`admrl control unfollow FLEET` | make a fleet follow a key set, or stop (devices keep what they pinned) |
 | `admrl control export [--name NAME] --out FILE` | write the verified chain as the device file (`admrl org-control enrol FILE` on the device, or the installer's `preload/org-control.cbor`) and print its fingerprint |
+| `admrl approve list [--name NAME] [--class config\|command] [--device D] [--fleet F] [--state S] [--json]` | the items waiting for approval (default state `pending`), as the API reports them (see "Approving pending items") |
+| `admrl approve show ITEM [--name NAME] [--full] [--json]` | fetch an item's bytes, recompute its content hash and leaf, decode it and say what it does; a difference from the API's description is a MISMATCH (exit 1). `--full` adds the complete decoded message (with `--json`: field `decoded`) |
+| `admrl approve sign ITEM...\|--all [--class C] [--device D] [--fleet F] [--kid KID] [--delegation ID] [--ttl D] [--policy FILE [--yes]] [--out FILE]` | check items, ask once, sign one approval per class: a delegate or a threshold-1 signer uploads at once, a higher threshold writes an approval proposal |
+| `admrl approve sign PROPOSAL [--kid KID]`<br>`admrl approve submit PROPOSAL` | check every item of an approval proposal against bytes fetched here and add this machine's signature; upload once the threshold is met |
+| `admrl approve watch --policy FILE [--name NAME] [--kid KID] [--delegation ID] [--interval D]` | the unattended signer: signs what the policy allows, logs one line per item, retries API errors, exits 1 on a key set fork or a key problem |
+| `admrl approve status ITEM\|APPROVAL [--json]` | what became of an item (approved, sent, failed with the device's error, superseded, expired) or an approval and its items |
 
 ### Help, completion and colour
 
@@ -284,8 +290,8 @@ keys, `role` `root` or `issuer` (absent = issuer), that replaces the embedded
 production file entirely). Production roots and the bounded legacy issuer keys
 are embedded; normal users do not need an override file. An empty or invalid
 override fails closed rather than falling back to the embedded file.
-`ADMRL_CONTROL_KEYS`: the keys directory of `admrl control` (default
-`~/.admrl-control`).
+`ADMRL_CONTROL_KEYS`: the keys directory of `admrl control` and `admrl approve`
+(default `~/.admrl-control`).
 
 ## Building media from a compose file
 
@@ -452,6 +458,133 @@ base64:
 
 `sign` refuses a proposal whose `previous` differs from the same version of its
 local chain, and says when it had no chain to check against.
+
+### Approving pending items
+
+In a fleet that follows a key set, Admiral holds each config change and command
+for a device as a pending item until your keys approve it (in `enforce` it is
+not sent before; in `observe` it is sent and the item records that nobody
+approved it). `admrl approve` signs approvals over the exact content.
+
+```sh
+admrl approve list
+admrl approve show 0c5e4b1a-1f2d-4e5f-8a9b-0c1d2e3f4a5b
+admrl approve sign --all --class command --device edge-1
+admrl approve watch --policy ci-policy.json --kid ci-signer
+```
+
+**What is checked before a signature**, in order, for each item: the local
+chain is brought up to date and verified (`syncChain`; a machine with no chain
+takes the API's first copy with the loud note); the key file passes the
+permission checks and the key is a signer of the newest verified key set or the
+delegate of a delegation verified against it (revocation, threshold) and valid
+now; the item's bytes are fetched (an item `withheld` has none: it cannot be
+approved here); the content hash is computed from the bytes (a body: sha256 of
+the bytes; a desired bundle: the bytes must be a canonical
+`desired.ApprovalView`, content sha256 of `admiral-config-content/v1\n` and the
+view); the bytes are decoded strictly (unknown or duplicate fields refused) with
+the admrl-core type of the subject class and classed as the device classes them
+(for example a container message with a configuration is `config`, with a
+command `command`; a read is nothing to approve); the subject names the same
+device and subject class; a bundle's identity names the same device and fleet;
+the leaf is computed with `orgcontrol.Leaf`. Any difference from the API's
+`class`, `subject_class`, `kind`, `content_hash` or `leaf` is a MISMATCH and the
+item is never signed. Then: state pending and not expired, the delegation
+covers the class and the item's fleet (`Delegation.Covers`), the policy file
+allows it (with `--policy`). After signing, every item's approval header is
+built and verified with `orgcontrol.Verify` against the local newest key set,
+and only what verifies is uploaded. The API's `untrusted_summary` is never
+printed as text (JSON carries it under that name).
+
+**What is shown.** The rows of `show` and `sign` are an outline: they name
+what acts on the device but leave out detail such as environment values,
+mount options and the device policy. `admrl approve show ITEM --full` prints
+the complete message as decoded here (indented JSON of the admrl-core value;
+for `board.try` the decoded board artifact), which is everything the
+approval covers; bundle secret content is not part of it. Every value that
+comes from the API or from item bytes is printed inert: a rune that is not
+printable (control characters, newline, bidirectional and other format
+characters) or a byte of invalid UTF-8 is shown as a Go escape such as
+`\x1b`, `\n` or `\u202e`, so a value cannot rewrite or add lines on your
+terminal. JSON output is escaped by JSON itself.
+
+**Lifetimes.** One statement per class: commands 30 minutes by default, config
+7 days; `--ttl` or the policy's `lifetime` changes it, never above the class
+maximum (1 hour, 30 days). A delegate's approval also ends with its delegation.
+
+**Threshold above 1.** `sign` writes an approval proposal (the proposal file
+above with `kind` `approval`, signed by the first signer); each other signer runs
+`admrl approve sign FILE`, which fetches every item's bytes itself and refuses
+the whole proposal when one item does not match; then `admrl approve submit
+FILE`. Extra fields of an approval proposal:
+
+| Field | |
+|---|---|
+| `document` | the approval statement exactly as signed (admrl-core `orgcontrol.Statement`, core deterministic CBOR) |
+| `previous` | the key set version the statement names (one-element chain) |
+| `signatures` | per signer an Ed25519 and an ML-DSA-87 signature over `"admiral-approval/v1\n"` followed by the statement |
+| `items` | in tree order: `{"id", "device_id", "fleet_id", "subject_class", "content_hash" (hex), "leaf" (hex), "leaf_index", "path" (base64 hashes)}`; the tree size is the number of items |
+
+**`watch`** polls every `--interval` (default 15s; one list request per
+poll when nothing is new), signs as a delegate or the signer of a threshold-1
+key set, and logs one line per item: `signed`, `refused by policy rule "..."`,
+`withheld`, `MISMATCH`, `uploaded again`. API errors (5xx, 429, network) are
+retried with backoff up to 5 minutes; a key set history that does not follow
+the local chain, a revoked or expired delegation, or a key, permission or
+journal problem exits 1. Each refused item is logged once per run.
+
+**Journal.** Before an upload, `watch` appends the signed statement to
+`<keys>/journal/<org>/<name>.jsonl` (0600, synced): one JSON line
+`{"v": 1, "at", "class", "statement", "signatures", "delegation_id", "tree_size",
+"expires", "items": [{"id", "device_id", "fleet_id", "subject_class",
+"content_hash", "leaf_index", "path"}]}`. An item that is still pending and has
+a live journal entry is uploaded again with the same statement (the upload is
+idempotent), never signed a second time. Expired entries are dropped at start;
+a torn last line (a crash while writing it, so never uploaded) is dropped too.
+A lock file beside it lets one `watch` run per keys directory and key set
+(Unix).
+
+**Policy file** (`--policy`; JSON, at most 64 KiB, unknown fields refused, deny
+by default):
+
+```json
+{
+  "schema": "admiral.approve-policy/v1",
+  "fleets": ["f1ee7000-0000-4000-8000-000000000001"],
+  "devices": [],
+  "max_batch": 50,
+  "config": {
+    "subject_classes": ["desired", "container"],
+    "images": ["ghcr.io/acme/", "docker.io/library/nginx"],
+    "require_digest": true,
+    "allow_host_access": false,
+    "allow_access_grants": false,
+    "allow_nfs": false,
+    "lifetime": "168h"
+  },
+  "command": {
+    "operations": {"device.control": ["reboot"], "container": ["restart", "start", "stop"]},
+    "lifetime": "15m"
+  }
+}
+```
+
+| Rule | Allows |
+|---|---|
+| `fleets`, `devices` | items of a listed fleet id or a listed device id; `["*"]` in `fleets` allows every fleet. One of them must be set |
+| `max_batch` | at most this many items per run (`sign`) or poll (`watch`); the rest stay pending |
+| `config` | absent: no config item is allowed |
+| `config.subject_classes` | of `container`, `desired`, `identity`, `network`, `ssh.keys`, `usb.policy` |
+| `config.images` | every image of the item (workload, services) must match an entry: `"*"` alone allows any; an entry ending in `/` allows references that start with it; any other entry allows the reference it equals and every tag or digest of that repository (`docker.io/library/nginx` allows `docker.io/library/nginx:1.27` but not `docker.io/library/nginx2`). References are compared as written; no registry or `library/` is added. A WebAssembly module (`module.url` of a container configuration or a bundle's workload) is held to the same entries by its URL. No entry: no image or module is allowed |
+| `config.require_digest` | every image must end in `@sha256:<64 hex>`, and every WebAssembly module must carry `sha256` as 64 lower-case hex (the device checks the downloaded module against it) |
+| `config.allow_host_access` | privileged services, dangerous capabilities, host devices and pid/ipc host namespaces (`HostAccess` of admrl-core); false refuses them |
+| `config.allow_access_grants` | access granted through configuration: SSH keys and support access, remote support, EdgeWire targets and services; false refuses them |
+| `config.allow_nfs` | NFS mounts of a container configuration: the export is read from the network when the workload runs, so its content is not part of what is approved; false refuses them |
+| `command.operations` | per subject class the operations allowed, lower case (`reboot`, `restart`, `delete`, ...), or `["*"]`; a subject class not listed is refused. `exit` cannot be listed: a device exit is signed by a person with `approve sign`. Absent `command`: no command is allowed |
+| `config.lifetime`, `command.lifetime` | the statement lifetime (Go duration) |
+
+Every refusal names its rule, for example `refused by policy rule
+"command.operations": operation "shutdown" of device.control is not allowed`.
 
 ## Development
 

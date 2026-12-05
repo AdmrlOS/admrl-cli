@@ -36,10 +36,12 @@ const (
 	proposalSchema     = "admiral.org-control-proposal/v1"
 	proposalKeySet     = "key_set"
 	proposalDelegation = "delegation"
+	proposalApproval   = "approval"
 	// maxProposalSize bounds a proposal file: a previous chain element
 	// (up to about 430 KiB), a 128 KiB document and a rotation's 128
-	// signatures, all in base64, fit.
-	maxProposalSize = 4 << 20
+	// signatures, all in base64, fit; so do an approval's 4,096 items
+	// with their paths (about 1 KiB each, indented).
+	maxProposalSize = 8 << 20
 	// maxSignerFileSize bounds a public signer file.
 	maxSignerFileSize = 16 << 10
 )
@@ -514,10 +516,26 @@ type proposal struct {
 	// Document is the exact document bytes (key set or delegation JSON).
 	Document []byte `json:"document"`
 	// Previous is a one-element orgcontrol.Chain (CBOR): for a key set
-	// version n+1 version n, for a delegation the key set at its
-	// set_version. Absent for key set version 1.
+	// version n+1 version n, for a delegation or an approval the key set at
+	// its set_version. Absent for key set version 1.
 	Previous   []byte          `json:"previous,omitempty"`
 	Signatures []sigverify.Sig `json:"signatures"`
+	// Items are an approval's leaves in tree order (kind approval only).
+	Items []approvalItem `json:"items,omitempty"`
+}
+
+// approvalItem is one leaf of an approval proposal: the pending item, the
+// leaf inputs and its inclusion proof (tree size is len(items)). The next
+// signer fetches the item's bytes and recomputes all of it.
+type approvalItem struct {
+	ID           string   `json:"id"`
+	DeviceID     string   `json:"device_id"`
+	FleetID      string   `json:"fleet_id"`
+	SubjectClass string   `json:"subject_class"`
+	ContentHash  string   `json:"content_hash"`
+	Leaf         string   `json:"leaf"`
+	LeafIndex    uint64   `json:"leaf_index"`
+	Path         [][]byte `json:"path"`
 }
 
 // controlProposal is a parsed proposal. Nothing in it is verified.
@@ -525,21 +543,28 @@ type controlProposal struct {
 	p       proposal
 	ks      *core.KeySet     // key set proposals
 	deleg   *core.Delegation // delegation proposals
+	st      *core.Statement  // approval proposals
 	prev    *core.SignedKeySet
 	prevSet *core.KeySet
 }
 
 func (cp *controlProposal) org() string {
-	if cp.ks != nil {
+	switch {
+	case cp.ks != nil:
 		return cp.ks.Org
+	case cp.st != nil:
+		return cp.st.Org
 	}
 	return cp.deleg.Org
 }
 
 // signedBytes is what signers sign.
 func (cp *controlProposal) signedBytes() []byte {
-	if cp.ks != nil {
+	switch {
+	case cp.ks != nil:
 		return core.KeySetSignedBytes(cp.p.Document)
+	case cp.st != nil:
+		return core.ApprovalSignedBytes(cp.p.Document)
 	}
 	return core.DelegationSignedBytes(cp.p.Document)
 }
@@ -576,8 +601,18 @@ func parseProposal(b []byte) (*controlProposal, error) {
 		if cp.deleg, err = core.ParseDelegation(p.Document); err != nil {
 			return nil, err
 		}
+	case proposalApproval:
+		if cp.st, err = core.ParseStatement(p.Document); err != nil {
+			return nil, err
+		}
+		if err := checkApprovalItems(cp.st, p.Items); err != nil {
+			return nil, err
+		}
 	default:
-		return nil, fmt.Errorf("kind %q, want %s or %s", p.Kind, proposalKeySet, proposalDelegation)
+		return nil, fmt.Errorf("kind %q, want %s, %s or %s", p.Kind, proposalKeySet, proposalDelegation, proposalApproval)
+	}
+	if cp.st == nil && p.Items != nil {
+		return nil, fmt.Errorf("items belong to an approval proposal only")
 	}
 	if len(p.Signatures) > cp.maxSigs() {
 		return nil, fmt.Errorf("%d signatures (at most %d)", len(p.Signatures), cp.maxSigs())
@@ -598,6 +633,8 @@ func parseProposal(b []byte) (*controlProposal, error) {
 		return cp, nil
 	case cp.ks != nil:
 		want = cp.ks.Version - 1
+	case cp.st != nil:
+		want = cp.st.SetVersion
 	default:
 		want = cp.deleg.SetVersion
 	}
@@ -721,9 +758,12 @@ func (cp *controlProposal) sign(k *core.PrivateKey) (bool, error) {
 	}
 	var sigs []sigverify.Sig
 	var err error
-	if cp.ks != nil {
+	switch {
+	case cp.ks != nil:
 		sigs, err = core.SignKeySet(cp.p.Document, k)
-	} else {
+	case cp.st != nil:
+		sigs, err = core.SignApproval(cp.p.Document, k)
+	default:
 		sigs, err = core.SignDelegation(cp.p.Document, k)
 	}
 	if err != nil {
