@@ -52,6 +52,7 @@ type secretFlags struct {
 	path, mode                  string
 	uid, gid                    int
 	json                        bool
+	registryOnly                bool // ls: only the registry credentials, by host
 }
 
 func (f *secretFlags) bindScope(c *cobra.Command) {
@@ -213,6 +214,9 @@ type sealDevice struct {
 	TrustPending    string `json:"trust_pending,omitempty"`
 	SealKeyFP       string `json:"seal_key_fp,omitempty"`
 	SealCapable     bool   `json:"seal_capable"`
+	// SealRegistryCapable: the agent takes sealed registry credentials
+	// (orgcontrol.registry); absent from an older API, so false.
+	SealRegistryCapable bool `json:"seal_registry_capable"`
 }
 
 func (d *sealDevice) label() string { return orDefault(d.Name, d.DeviceID) }
@@ -331,14 +335,16 @@ func sealFP(pub []byte) string {
 
 // sealRecipient returns the pinned seal key d gets a wrap for, or why it
 // gets none. The key is always the pinned one; the API's fingerprint only
-// has to equal it.
-func (e *Env) sealRecipient(keys, ctl string, d sealDevice) ([]byte, string) {
+// has to equal it. registry: the file is a registry credential.
+func (e *Env) sealRecipient(keys, ctl string, d sealDevice, registry bool) ([]byte, string) {
 	_, name := splitControl(ctl)
 	switch {
 	case d.Microcontroller:
 		return nil, "agent not capable: a microcontroller cannot open sealed files"
 	case d.AgentTooOld || !d.SealCapable || d.SealKeyFP == "":
 		return nil, "agent not capable: its agent does not take sealed secret files yet (update it; it reports its seal key at the next renew)"
+	case registry && !d.SealRegistryCapable:
+		return nil, "agent not capable: agent does not take sealed registry credentials yet (update it; 'secret sync' wraps for it then)"
 	}
 	pub, err := pinnedSealKey(keys, ctl, d.DeviceID)
 	if err != nil {
@@ -501,6 +507,7 @@ type secretPutOut struct {
 	Wrapped    []sealedDevice `json:"wrapped"`
 	Skipped    []sealSkip     `json:"skipped"`
 	ContentKey string         `json:"content_key"`
+	Registry   string         `json:"registry,omitempty"` // the registry host of a registry credential
 }
 
 func (e *Env) secretPut(ctx context.Context, keysFlag string, f *secretFlags, file string) error {
@@ -518,6 +525,19 @@ func (e *Env) secretPut(ctx context.Context, keysFlag string, f *secretFlags, fi
 	if f.uid < 0 || f.gid < 0 || f.uid > 0x7fffffff || f.gid > 0x7fffffff {
 		return usageErr("--uid and --gid must be between 0 and 2147483647")
 	}
+	if isRegistryPath(f.path) {
+		if err := e.registryPathRules(f.path, mode, f.uid, f.gid); err != nil {
+			return err
+		}
+	}
+	return e.sealPut(ctx, keysFlag, f, s, mode, file, func() ([]byte, error) { return readSecretFile(file) })
+}
+
+// sealPut seals what read returns at f.path for every device of scope s
+// this machine can seal for, and uploads it. what names the content in
+// errors. read runs after the API lookups; the caller checked the flags.
+func (e *Env) sealPut(ctx context.Context, keysFlag string, f *secretFlags, s *secretScope, mode uint32, what string, read func() ([]byte, error)) error {
+	registry, _ := registryPathHost(f.path)
 	c, keys, ctl, err := e.controlSetup(&f.df, keysFlag, f.name)
 	if err != nil {
 		return err
@@ -549,29 +569,33 @@ func (e *Env) secretPut(ctx context.Context, keysFlag string, f *secretFlags, fi
 		return err
 	}
 
-	plain, err := readSecretFile(file)
+	plain, err := read()
 	if err != nil {
 		return err
+	}
+	if registry != "" && len(plain) > maxRegistryBytes {
+		clear(plain)
+		return fmt.Errorf("%s is larger than %d bytes, the registry credential limit", what, maxRegistryBytes)
 	}
 	org := strings.ToLower(c.OrgID)
 	sealed, ckey, err := core.SealContent(nil, org, core.SealedFile{ID: id, Path: f.path, Mode: mode, UID: uint32(f.uid), GID: uint32(f.gid)}, plain) // #nosec G115 -- uid and gid checked to [0, 2^31-1] above
 	size := len(plain)
 	clear(plain)
 	if err != nil {
-		return fmt.Errorf("seal %s: %w", file, err)
+		return fmt.Errorf("seal %s: %w", what, err)
 	}
 	defer clear(ckey)
 	hash, err := core.SealedHash(&sealed)
 	if err != nil {
-		return fmt.Errorf("seal %s: %w", file, err)
+		return fmt.Errorf("seal %s: %w", what, err)
 	}
 	hashHex := hex.EncodeToString(hash[:])
 
 	out := secretPutOut{FileID: id, Path: f.path, Scope: singular(s.plural), ScopeID: s.id, SealedHash: hashHex, Size: size,
-		Wrapped: []sealedDevice{}, Skipped: append([]sealSkip{}, skipped...)}
+		Wrapped: []sealedDevice{}, Skipped: append([]sealSkip{}, skipped...), Registry: registry}
 	var wraps []sealWrapJSON
 	for _, d := range inScope {
-		pub, why := e.sealRecipient(keys, ctl, d)
+		pub, why := e.sealRecipient(keys, ctl, d, registry != "")
 		if pub == nil {
 			out.Skipped = append(out.Skipped, sealSkip{Device: d.label(), DeviceID: d.DeviceID, Reason: why})
 			continue
@@ -622,7 +646,11 @@ func (e *Env) secretPut(ctx context.Context, keysFlag string, f *secretFlags, fi
 		return writeJSON(e.stdout, out)
 	}
 	w := e.stdout
-	fmt.Fprintf(w, "Sealed %s (%d bytes) for %s: file %s, sealed hash %.16s.\n", inert(f.path), size, inert(s.what()), id, hashHex)
+	label := inert(f.path)
+	if registry != "" {
+		label = "the registry credential for " + registry
+	}
+	fmt.Fprintf(w, "Sealed %s (%d bytes) for %s: file %s, sealed hash %.16s.\n", label, size, inert(s.what()), id, hashHex)
 	e.printSealResult(out.Wrapped, out.Skipped)
 	fmt.Fprintf(w, "The content key is kept in %s for '%s secret sync'.\n", kp, e.name())
 	fmt.Fprintf(w, "Devices take it with their next configuration push; under an enforcing key set that push waits for approval ('%s approve list --name %s').\n",
@@ -816,6 +844,10 @@ func (e *Env) secretList(ctx context.Context, f *secretFlags) error {
 	if err != nil {
 		return err
 	}
+	if f.registryOnly {
+		l.Files = slices.DeleteFunc(l.Files, func(x secretFileView) bool { return !isRegistryPath(x.Path) })
+		l.Inherited = slices.DeleteFunc(l.Inherited, func(x secretFileView) bool { return !isRegistryPath(x.Path) })
+	}
 	if f.json {
 		if l.Files == nil {
 			l.Files = []secretFileView{}
@@ -827,6 +859,9 @@ func (e *Env) secretList(ctx context.Context, f *secretFlags) error {
 	}
 	device := s.plural == "devices"
 	head := []string{"PATH", "FORM", "HASH", "MODE", "OWNER", "SIZE"}
+	if f.registryOnly {
+		head = []string{"REGISTRY", "SEALED HASH"}
+	}
 	if device {
 		head = append(head, "FROM", "STATE")
 	}
@@ -836,7 +871,14 @@ func (e *Env) secretList(ctx context.Context, f *secretFlags) error {
 		if x.Sealed {
 			form, h = "sealed", x.SealedHash
 		}
-		r := []string{x.Path, form, fmt.Sprintf("%.16s", h), x.Mode, fmt.Sprintf("%d:%d", x.UID, x.GID), strconv.Itoa(x.Size)}
+		path := x.Path
+		if host, ok := registryPathHost(x.Path); ok {
+			path = "registry " + host
+		}
+		r := []string{path, form, fmt.Sprintf("%.16s", h), x.Mode, fmt.Sprintf("%d:%d", x.UID, x.GID), strconv.Itoa(x.Size)}
+		if f.registryOnly {
+			r = []string{strings.TrimPrefix(path, "registry "), fmt.Sprintf("%.16s", h)} // only sealed files are accepted there
+		}
 		if device {
 			st := ""
 			if x.Apply != nil {
@@ -855,15 +897,19 @@ func (e *Env) secretList(ctx context.Context, f *secretFlags) error {
 	for _, x := range l.Inherited {
 		add(x, "configuration")
 	}
+	grp, kind := "secret", "secret files"
+	if f.registryOnly {
+		grp, kind = "registry", "registry credentials"
+	}
 	if len(rows) == 1 {
-		fmt.Fprintf(e.stdout, "No secret files in %s.\n", inert(s.what()))
+		fmt.Fprintf(e.stdout, "No %s in %s.\n", kind, inert(s.what()))
 		return nil
 	}
 	if err := ui.Table(e.stdout, 2, rows, nil); err != nil {
 		return err
 	}
 	if !device {
-		fmt.Fprintf(e.stdout, "The state on each device: '%s secret ls --device DEVICE'.\n", e.name())
+		fmt.Fprintf(e.stdout, "The state on each device: '%s %s ls --device DEVICE'.\n", e.name(), grp)
 	}
 	return nil
 }
@@ -925,7 +971,7 @@ func (e *Env) secretRemove(ctx context.Context, keysFlag string, f *secretFlags,
 // sealRefusals says what to do after each sealed-file refusal of the API
 // (error_code). Every one stores nothing of the request that got it.
 var sealRefusals = map[string]string{
-	"control_sealed_required":  "this scope reaches a fleet whose key set enforces, so its files must be sealed on your machine: 'admrl secret put FILE --path PATH --configuration C|--device D --name KEYSET'",
+	"control_sealed_required":  "this scope reaches a fleet whose key set enforces, so its files must be sealed on your machine: 'admrl secret put FILE --path PATH --configuration C|--device D --name KEYSET', or for a registry credential 'admrl registry login HOST --configuration C|--device D --name KEYSET'",
 	"seal_hash_mismatch":       "the API computes another sealed hash for this upload, so this admrl and the API disagree on the sealed form: update admrl and run it again (nothing was stored)",
 	"seal_wrap_invalid":        "the API refused a wrap as malformed: update admrl and run it again (nothing was stored)",
 	"seal_device_out_of_scope": "a device left the file's scope (another fleet or configuration) after it was listed: run the command again (nothing was stored)",

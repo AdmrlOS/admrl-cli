@@ -74,7 +74,9 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl control export [--name NAME] --out FILE` | write the verified chain as the device file (`admrl org-control enrol FILE` on the device, or the installer's `preload/org-control.cbor`) and print its fingerprint |
 | `admrl secret put FILE --path PATH (--configuration C\|--device D) [--name NAME] [--mode MODE] [--uid N] [--gid N] [--json]` | seal a secret file on this machine for every device in scope whose seal key this machine pinned, upload it, name the devices it did not seal for and why (see "Sealed secret files") |
 | `admrl secret sync [--name NAME] [--json]` | wrap sealed files for devices that still need them, with the content keys kept here; says what was skipped and why |
-| `admrl secret ls (--configuration C\|--device D) [--json]`<br>`admrl secret rm PATH\|ID (--configuration C\|--device D) [--name NAME]` | list secret files (sealed or clear, hash prefix, per-device state such as `awaiting_seal`); remove one and its kept content key |
+| `admrl secret ls (--configuration C\|--device D) [--json]`<br>`admrl secret rm PATH\|ID (--configuration C\|--device D) [--name NAME]` | list secret files (sealed or clear, hash prefix, per-device state such as `awaiting_seal`; a registry credential shows as `registry HOST`); remove one and its kept content key |
+| `admrl registry login HOST (--configuration C\|--device D) [--name NAME] (--username U [--password-stdin] \| --token-stdin \| --aws-region R --aws-key-id K [--aws-secret-stdin]) [--json]` | seal a container registry credential on this machine at `/admrl/registry/HOST`, as `secret put` does (see "Sealed registry credentials") |
+| `admrl registry logout HOST (--configuration C\|--device D) [--name NAME]`<br>`admrl registry ls (--configuration C\|--device D) [--json]` | remove a registry credential and its kept content key; list them (registry host, sealed hash prefix, per-device state) |
 | `admrl approve list [--name NAME] [--class config\|command\|release] [--device D] [--fleet F] [--state S] [--json]` | the items waiting for approval (default state `pending`; also `approved`, `sent`, `failed`, `expired`, `superseded`, `withdrawn`), as the API reports them (see "Approving pending items") |
 | `admrl approve show ITEM [--name NAME] [--full] [--json]` | fetch an item's bytes, recompute its content hash and leaf, decode it and say what it does; a difference from the API's description is a MISMATCH (exit 1). `--full` adds the complete decoded message (with `--json`: field `decoded`) |
 | `admrl approve sign ITEM...\|--all [--name NAME] [--class C] [--device D] [--fleet F] [--kid KID] [--delegation ID] [--ttl D] [--policy FILE [--yes]] [--out FILE]` | check items, ask once, sign one approval per class: a delegate or a threshold-1 signer uploads at once, a higher threshold writes an approval proposal |
@@ -870,11 +872,64 @@ hash, wrap_base64}]}` in batches of 1000. The plaintext, the content key and
 the wraps are never printed or logged.
 
 An upload in clear to a scope that reaches an enforcing fleet is refused with
-409 `control_sealed_required` (exit 3) and a pointer to `admrl secret put`.
+409 `control_sealed_required` (exit 3) and a pointer to `admrl secret put`
+(and `admrl registry login` for a registry credential).
 The other refusals (`seal_hash_mismatch`, `seal_wrap_invalid`,
 `seal_device_out_of_scope`, `seal_device_not_found`, `seal_file_not_found`,
 `seal_id_conflict`, `seal_key_changed`, `seal_stale`) say what to run next;
 the 409s exit 3.
+
+### Sealed registry credentials
+
+A registry credential is a sealed secret file at `/admrl/registry/HOST`
+(mode 0600, owner 0:0) holding the JSON of one admrl-core
+`container.AuthConfig`. The device's agent pulls that host's images with it,
+before any credential of the configuration.
+
+```sh
+admrl registry login ghcr.io --username ci-bot --password-stdin --configuration web < token.txt
+admrl registry login registry.example.com:5000 --username me --device edge-1   # asks for the password
+admrl registry login 123456789012.dkr.ecr.eu-west-1.amazonaws.com --aws-region eu-west-1 --aws-key-id AKIAEXAMPLE --configuration web
+admrl registry ls --device edge-1
+admrl registry logout ghcr.io --configuration web
+```
+
+**One credential form.** `--username U` with the password from
+`--password-stdin` or a no-echo prompt (`username`, `password`);
+`--token-stdin`, an identity token (`identitytoken`); `--aws-region R
+--aws-key-id K` with the secret access key from `--aws-secret-stdin` (an
+optional second line is the session token) or two no-echo prompts (`aws`:
+`region`, `accessKeyId`, `secretAccessKey`, `sessionToken`), only for hosts
+ending in `.amazonaws.com` or `.amazonaws.com.cn`. A secret is never taken
+from a flag value or the environment, and never printed; stdin holds at most
+16384 bytes, one line per secret (a trailing newline and CR are dropped). The
+JSON is at most 16384 bytes.
+
+**HOST** is lower-cased and must be a registry host with an optional `:port`
+(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`, at most 255 bytes); a
+pasted URL is refused with the host it holds. `index.docker.io` and
+`registry-1.docker.io` are stored as `docker.io` (the device reads it for all
+three), and the command says so.
+
+**Recipients** are those of `secret put`, and only devices whose agent takes
+sealed registry credentials (`seal_registry_capable` in the key set's device
+list); the others are named with `agent does not take sealed registry
+credentials yet`, and `secret sync` wraps for them once they update.
+`secret put FILE --path /admrl/registry/HOST` takes the same rules (a valid
+lower-case host, `docker.io` for Docker Hub, mode 0600, owner 0:0, at most
+16384 bytes); the agent checks the content when it applies it. `approve show`
+prints such a file as `registry credential HOST (sealed HASH)`.
+
+**Requests.** `login` sends those of `secret put` with `path`
+`/admrl/registry/HOST`, `mode` `0600`, `uid` 0, `gid` 0; `logout` those of
+`secret rm`; `ls` those of `secret ls`.
+
+**Limits.** A device holding any sealed registry credential never pulls
+through the registry proxy (Data Saver). Image delta, image SBOM and installer
+preload need a credential Admiral can read, so they treat an image behind a
+sealed credential as one without a credential. Clear registry credentials of
+the dashboard are refused with 409 `control_sealed_required` where they reach
+a fleet whose key set enforces; use `admrl registry login` there.
 
 ## Development
 

@@ -80,7 +80,7 @@ func (e *Env) newRoot() *cobra.Command {
 		e.watchCmd(), e.diagnoseCmd(), e.dumpCmd(), e.stateCmd(), e.probeCmd(), e.rollbackCmd2(), e.deviceCmd(), e.onboardCmd(), e.buildCmd(), e.boardGroup(), e.localGroup(), e.claimCmd(),
 		e.duplicateGroup("fleets", "fleet"), e.duplicateGroup("configurations", "configuration"))
 	add(grpRollout, e.rolloutCmd())
-	add(grpAccess, e.shellCmd(), e.execCmdTree(), e.cpCmd2(), e.devGroup(), e.edgewireGroup(), e.rescueGroup(), e.controlGroup(), e.approveGroup(), e.secretGroup())
+	add(grpAccess, e.shellCmd(), e.execCmdTree(), e.cpCmd2(), e.devGroup(), e.edgewireGroup(), e.rescueGroup(), e.controlGroup(), e.approveGroup(), e.secretGroup(), e.registryGroup())
 	add(grpOther, e.completionCmd(), e.versionCmd(), e.helpCmd(root))
 	for _, extra := range extraCommands {
 		root.AddCommand(extra(e))

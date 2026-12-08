@@ -365,6 +365,10 @@ func describeBundle(d *decoded, b *desired.Bundle) {
 		describeSystem(d, s)
 	}
 	for _, r := range b.SecretRefs {
+		if host, ok := registryPathHost(r.Path); ok && r.Sealed != "" {
+			add("registry credential %s (sealed %.16s)", host, r.Sealed)
+			continue
+		}
 		if r.Sealed != "" {
 			add("secret file %s (sealed %.16s: the sealed file is approved, its content is not shown)", r.Path, r.Sealed)
 			continue
