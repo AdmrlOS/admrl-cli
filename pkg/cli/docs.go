@@ -81,6 +81,8 @@ func docAPIError(err error, what string) error {
 		return err
 	}
 	switch {
+	case errorCode(ae) == "control_sealed_required":
+		return &exitErr{code: exitConflict, err: fmt.Errorf("%s: %s (control_sealed_required): %s", what, ae.Message, sealRefusals["control_sealed_required"])}
 	case ae.Status == http.StatusUnauthorized:
 		return fmt.Errorf("%s: the server did not accept your login (401); check `admrl whoami` or run `admrl login`", what)
 	case ae.Status == http.StatusForbidden:

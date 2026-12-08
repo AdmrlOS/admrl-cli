@@ -162,10 +162,16 @@ type USBRule struct {
 
 // SecretRef identifies a secret file without its content.
 type SecretRef struct {
-	ID     string `json:"id" cbor:"1,keyasint,omitempty"`
-	Path   string `json:"path" cbor:"2,keyasint,omitempty"`
+	ID   string `json:"id" cbor:"1,keyasint,omitempty"`
+	Path string `json:"path" cbor:"2,keyasint,omitempty"`
+	// SHA256 is the hex sha256 of the content of a clear file; empty for a
+	// sealed file.
 	SHA256 string `json:"sha256" cbor:"3,keyasint,omitempty"`
 	Mode   uint32 `json:"mode,omitempty" cbor:"4,keyasint,omitempty"`
+	// Sealed is the lowercase hex orgcontrol.SealedHash of a sealed file
+	// (content in Push.Sealed); empty for a clear file. Sent only to agents
+	// that report orgcontrol.FeatureSecret.
+	Sealed string `json:"sealed,omitempty" cbor:"5,keyasint,omitempty"`
 }
 
 // SystemSpec is the operating-system level desired state. Every field is
@@ -227,6 +233,12 @@ type Push struct {
 	// it on its own signatures (orgcontrol.Advance), whatever the envelope
 	// state. A push may carry only this field. Old decoders ignore the key.
 	OrgControl []byte `json:"orgControl,omitempty" cbor:"7,keyasint,omitempty"`
+	// Sealed is the CBOR of the orgcontrol.SealedItem list for this device
+	// (orgcontrol.EncodeSealedItems): the sealed secret files the bundle's
+	// SecretRefs name. Outside the bundle, so not config content. Sent only
+	// to agents that report orgcontrol.FeatureSecret; old decoders ignore
+	// the key.
+	Sealed []byte `json:"sealed,omitempty" cbor:"8,keyasint,omitempty"`
 }
 
 // Ack is the device's immediate reply to a Push.

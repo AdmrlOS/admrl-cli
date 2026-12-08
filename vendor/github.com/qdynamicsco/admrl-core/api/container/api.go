@@ -400,6 +400,8 @@ type SecretFile struct {
 }
 
 // SecretFileStatus is the per-file apply outcome reported by the device.
+// SHA256 is the hex sha256 of the content; for a sealed file the
+// orgcontrol.SealedHash (never a plaintext hash).
 type SecretFileStatus struct {
 	ID        string    `json:"id,omitempty" cbor:"1,keyasint,omitempty,omitzero"`
 	Path      string    `json:"path" cbor:"2,keyasint,omitempty,omitzero"`

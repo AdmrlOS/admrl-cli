@@ -72,6 +72,9 @@ closes. A session ends if the mesh connection drops (it is not resumed).
 | `admrl control verify [--name NAME] [--json]` | what each device of the following fleets reports, compared with the local verified chain; exits 1 when a device reports another key set or organisation (organisation admin) |
 | `admrl control follow FLEET [--name NAME]`<br>`admrl control unfollow FLEET` | make a fleet follow a key set, or stop (devices keep what they pinned) |
 | `admrl control export [--name NAME] --out FILE` | write the verified chain as the device file (`admrl org-control enrol FILE` on the device, or the installer's `preload/org-control.cbor`) and print its fingerprint |
+| `admrl secret put FILE --path PATH (--configuration C\|--device D) [--name NAME] [--mode MODE] [--uid N] [--gid N] [--json]` | seal a secret file on this machine for every device in scope whose seal key this machine pinned, upload it, name the devices it did not seal for and why (see "Sealed secret files") |
+| `admrl secret sync [--name NAME] [--json]` | wrap sealed files for devices that still need them, with the content keys kept here; says what was skipped and why |
+| `admrl secret ls (--configuration C\|--device D) [--json]`<br>`admrl secret rm PATH\|ID (--configuration C\|--device D) [--name NAME]` | list secret files (sealed or clear, hash prefix, per-device state such as `awaiting_seal`); remove one and its kept content key |
 | `admrl approve list [--name NAME] [--class config\|command\|release] [--device D] [--fleet F] [--state S] [--json]` | the items waiting for approval (default state `pending`; also `approved`, `sent`, `failed`, `expired`, `superseded`, `withdrawn`), as the API reports them (see "Approving pending items") |
 | `admrl approve show ITEM [--name NAME] [--full] [--json]` | fetch an item's bytes, recompute its content hash and leaf, decode it and say what it does; a difference from the API's description is a MISMATCH (exit 1). `--full` adds the complete decoded message (with `--json`: field `decoded`) |
 | `admrl approve sign ITEM...\|--all [--name NAME] [--class C] [--device D] [--fleet F] [--kid KID] [--delegation ID] [--ttl D] [--policy FILE [--yes]] [--out FILE]` | check items, ask once, sign one approval per class: a delegate or a threshold-1 signer uploads at once, a higher threshold writes an approval proposal |
@@ -295,7 +298,7 @@ keys, `role` `root` or `issuer` (absent = issuer), that replaces the embedded
 production file entirely). Production roots and the bounded legacy issuer keys
 are embedded; normal users do not need an override file. An empty or invalid
 override fails closed rather than falling back to the embedded file.
-`ADMRL_CONTROL_KEYS`: the keys directory of `admrl control` and `admrl approve`
+`ADMRL_CONTROL_KEYS`: the keys directory of `admrl control`, `admrl approve` and `admrl secret`
 (default `~/.admrl-control`).
 
 ## Building media from a compose file
@@ -824,6 +827,54 @@ not try them.
 material waits for approval (`trust_pending` in the API's device list), the
 item and `admrl approve sign ITEM --name NAME`; `--json` carries it as
 `trust_pending`.
+
+### Sealed secret files
+
+A secret file is sealed on your machine: Admiral stores and delivers it but
+cannot read it. Each device opens it with its own seal key (HPKE,
+ML-KEM-1024 with P-384, AES-256-GCM; admrl-core `orgcontrol`). A device's seal
+key reaches you in its trust content (`device seal key ... sha256 ...` in
+`approve show`); approving that trust item on this machine pins the key in
+the trust baseline (`~/.admrl-control/journal/<org>/<name>.trust/`).
+
+```sh
+admrl secret put app.env --path /admrl/secrets/app.env --configuration web
+admrl secret ls --device edge-1
+admrl secret sync                 # wrap for devices that joined or re-keyed since
+```
+
+**Recipients come only from this machine's trust baselines**, never from an
+API list: the API's key fingerprint is compared with the pinned key and a
+difference is reported (`key changed`), never followed. `put` names every
+device it did not seal for and why: `no pinned key` (approve its trust item
+here first), `agent not capable` (an agent that does not take sealed files yet,
+or a microcontroller), `fleet not following the key set NAME`, `key changed`.
+
+**Content key.** One random content key per file version; `put` keeps it with
+the file's sealed hash in `~/.admrl-control/journal/<org>/<name>.seal/<file
+id>.key` (64 bytes, 0600, replaced only after the upload succeeds), so `sync`
+can wrap it for new or re-keyed devices without the file. Without it, or with
+the key of an older version, `sync` says to run `put` again. A device missing
+any wrap gets no secret files at all until it has them (`awaiting_seal` in
+`secret ls --device`).
+
+**Requests.** `put`: `GET /v1/<configurations|devices>/<id>/secret-files`
+(reuses the path's file id, else a new UUID), `GET
+/v1/control/sets/<name>/devices`, for a configuration `GET
+/v1/configurations/<id>/document` (which fleets run it), then `POST
+.../secret-files` with `{id, path, mode, uid, gid, sealed: {ct_base64, hash,
+wraps: [{device_id, key_fp, wrap_base64}]}}`; wraps past 1000 go to `PUT
+/v1/control/sets/<name>/seal/wraps`. `sync`: `GET .../seal/missing` (every
+page), then `PUT .../seal/wraps` with `{wraps: [{file_id, device_id, key_fp,
+hash, wrap_base64}]}` in batches of 1000. The plaintext, the content key and
+the wraps are never printed or logged.
+
+An upload in clear to a scope that reaches an enforcing fleet is refused with
+409 `control_sealed_required` (exit 3) and a pointer to `admrl secret put`.
+The other refusals (`seal_hash_mismatch`, `seal_wrap_invalid`,
+`seal_device_out_of_scope`, `seal_device_not_found`, `seal_file_not_found`,
+`seal_id_conflict`, `seal_key_changed`, `seal_stale`) say what to run next;
+the 409s exit 3.
 
 ## Development
 

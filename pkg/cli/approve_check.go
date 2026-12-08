@@ -365,6 +365,10 @@ func describeBundle(d *decoded, b *desired.Bundle) {
 		describeSystem(d, s)
 	}
 	for _, r := range b.SecretRefs {
+		if r.Sealed != "" {
+			add("secret file %s (sealed %.16s: the sealed file is approved, its content is not shown)", r.Path, r.Sealed)
+			continue
+		}
 		add("secret file %s (sha256 %.16s, content not shown and not in this approval)", r.Path, r.SHA256)
 	}
 }

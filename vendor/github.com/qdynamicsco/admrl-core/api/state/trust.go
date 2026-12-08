@@ -32,6 +32,16 @@ type Trust struct {
 	Hub *HubTrust `json:"hub,omitempty" cbor:"9,keyasint,omitempty"`
 	// Control is the customer-held control key set pinned; nil when none.
 	Control *ControlTrust `json:"control,omitempty" cbor:"10,keyasint,omitempty"`
+	// Seal is the device seal key for sealed secret files; nil when none.
+	Seal *SealTrust `json:"seal,omitempty" cbor:"11,keyasint,omitempty"`
+}
+
+// SealTrust identifies the device seal key (api/orgcontrol seal.go). Never
+// the key itself.
+type SealTrust struct {
+	// Fingerprint is orgcontrol.SealKey.Fingerprint, sha256 of the public
+	// key (32 bytes).
+	Fingerprint []byte `json:"fingerprint" cbor:"1,keyasint"`
 }
 
 // ControlTrust summarises the pinned organisation key set (api/orgcontrol)

@@ -45,7 +45,8 @@ import (
 //
 // Kept today: hub_urls, endpoints, access_keys (Bluetooth access and
 // WebAssembly module signing keys), edgewire_trust (directly trusted grant
-// issuer keys) and edgewire_trust_bundle's root_kids and legacy.
+// issuer keys), edgewire_trust_bundle's root_kids and legacy, and seal_key
+// (SealKeyField, the device seal key the backend holds; seal.go).
 //
 // A device in enforce takes the removed keys from any reply the envelope check
 // accepts, and the kept keys only with a verifying approval; issuer_certs and
@@ -70,6 +71,17 @@ const (
 	// MaxTrustReplySize bounds the reply given to TrustView (the key set
 	// chain alone may be MaxChainSize).
 	MaxTrustReplySize = 4 << 20
+	// SealPubField is the text key of the device's SealPub (byte string) in
+	// the onboard and renew requests.
+	SealPubField = "seal_pub"
+	// SealKeyField is the text key of the backend's echo of the stored
+	// SealPub (byte string) in the onboard and renew replies, sent only when
+	// the request carried SealPubField. It is kept in the trust content.
+	SealKeyField = "seal_key"
+	// FeatureSecret is the agent feature (desired.PullRequest.Features) of
+	// an agent that opens sealed secret files (desired.Push.Sealed). Not a
+	// service feature, so not in desired.KnownFeatures.
+	FeatureSecret = "orgcontrol.secret" // #nosec G101 -- a feature name, not a credential
 )
 
 var (

@@ -134,6 +134,8 @@ func trustEntries(view []byte) []string {
 					add("EdgeWire trust bundle %s: %s", p.k, opaque(p.v))
 				}
 			}
+		case core.SealKeyField:
+			add("device seal key (opens the secret files sealed for it) sha256 %s", keyFPOf(val))
 		default:
 			add("%s (not known to this admrl): %s", k, opaque(val))
 		}

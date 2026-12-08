@@ -12,7 +12,7 @@ require (
 	github.com/nats-io/nats.go v1.54.0
 	github.com/nats-io/nkeys v0.4.16
 	github.com/pion/ice/v4 v4.4.10
-	github.com/qdynamicsco/admrl-core v0.1.19
+	github.com/qdynamicsco/admrl-core v0.1.20
 	github.com/qdynamicsco/admrl-core/compose v0.1.4
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9

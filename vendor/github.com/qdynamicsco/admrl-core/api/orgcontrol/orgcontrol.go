@@ -2,7 +2,8 @@
 // organisation's key set and its chain of versions, delegations to day-to-day
 // signers, approval statements over a hash tree of items, the approval header
 // a device verifies, the signer the CLI uses, and the content and carrier of
-// trust items (trust.go) and session items (session.go).
+// trust items (trust.go) and session items (session.go), and sealed secret
+// files (seal.go).
 //
 // Every function is pure: no I/O, no clock reads, no package state. Time is a
 // parameter. A signer "signs" only when both its Ed25519 and its ML-DSA-87
