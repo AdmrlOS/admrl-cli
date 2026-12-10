@@ -243,7 +243,7 @@ func (e *Env) deviceCmd() *cobra.Command {
 	return group("device", "act on one device",
 		"Commands that act on a single device.",
 		"  admrl device exit edge-1 --status",
-		e.deviceExitCmd())
+		e.deviceExitCmd(), e.deviceAttestationGroup())
 }
 
 const deviceExitLong = `Leave Admiral: write your own disk image over the whole disk of a device. Early access.

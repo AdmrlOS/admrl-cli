@@ -1568,7 +1568,7 @@ func (e *Env) controlFollow(ctx context.Context, keysFlag string, f *ctlReadFlag
 			}
 		}
 	}
-	path := "/v1/fleets/" + url.PathEscape(id) + "/security-policy"
+	path := fleetPolicyPath(id)
 	var pol policyBody
 	if err := ctlDo(ctx, c, http.MethodGet, path, nil, nil, &pol); err != nil {
 		return controlAPIError(err, "read the security policy of fleet "+fleet)
