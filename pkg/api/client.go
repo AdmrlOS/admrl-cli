@@ -341,12 +341,14 @@ func newClientPub(p identity.PublicKey) *clientPub {
 	return &clientPub{Ed25519: ed, MLDSA65: ml}
 }
 
-// remoteSessionRequest is the body of the /v1/cli/*/session routes. The
+// SessionRequest is the body of the /v1/cli/*/session routes. The
 // backend decodes it with unknown fields disallowed, so it carries exactly
 // device_id, pub_key (the session's NATS user key), client_pub (the
 // EdgeWire key, required) and versions. There is no targets or preset: the
-// route fixes the target. The routes are EdgeWire-only.
-type remoteSessionRequest struct {
+// route fixes the target. The routes are EdgeWire-only. Exported so a
+// program built on this tree sends the same body from its own session hook
+// (Config.ExecSession, OpenRescue's Issue) and never a copy of it.
+type SessionRequest struct {
 	DeviceID  string     `json:"device_id"`
 	PubKey    string     `json:"pub_key"`
 	ClientPub *clientPub `json:"client_pub"`
@@ -365,8 +367,10 @@ type remoteSessionRequest struct {
 // rescueGrantVersions are the rescue grant versions the vendored platform reads.
 var rescueGrantVersions = []int{rescue.GrantVersion, rescue.GrantVersionTagged}
 
-func newRemoteSession(deviceID string, k SessionKeys) remoteSessionRequest {
-	return remoteSessionRequest{DeviceID: deviceID, PubKey: k.NATS, ClientPub: newClientPub(k.Client), Versions: rescueGrantVersions, PendingID: k.PendingID}
+// NewSessionRequest is the request for a session on deviceID with the keys
+// k: a new one, or the resume of a held one when k.PendingID is set.
+func NewSessionRequest(deviceID string, k SessionKeys) SessionRequest {
+	return SessionRequest{DeviceID: deviceID, PubKey: k.NATS, ClientPub: newClientPub(k.Client), Versions: rescueGrantVersions, PendingID: k.PendingID}
 }
 
 // RenewEdgeWire returns a fresh platform rescue grant using the CLI token.
@@ -461,7 +465,7 @@ type DevSession struct {
 // deviceID (POST /v1/cli/dev/session, same request as the exec route).
 func (c *Client) DevSession(ctx context.Context, deviceID string, k SessionKeys) (*DevSession, error) {
 	var out DevSession
-	body := newRemoteSession(deviceID, k)
+	body := NewSessionRequest(deviceID, k)
 	if err := c.do(ctx, http.MethodPost, "/v1/cli/dev/session", body, &out); err != nil {
 		return nil, err
 	}
@@ -472,7 +476,7 @@ func (c *Client) DevSession(ctx context.Context, deviceID string, k SessionKeys)
 // (workload-files; POST /v1/cli/files/session).
 func (c *Client) FilesSession(ctx context.Context, deviceID string, k SessionKeys) (*SSHSession, error) {
 	var out SSHSession
-	body := newRemoteSession(deviceID, k)
+	body := NewSessionRequest(deviceID, k)
 	if err := c.do(ctx, http.MethodPost, "/v1/cli/files/session", body, &out); err != nil {
 		return nil, err
 	}
@@ -485,7 +489,7 @@ func (c *Client) FilesSession(ctx context.Context, deviceID string, k SessionKey
 // with service_required or unknown_service (400).
 func (c *Client) ExecSession(ctx context.Context, deviceID string, k SessionKeys, service string) (*ExecSession, error) {
 	var out ExecSession
-	body := newRemoteSession(deviceID, k)
+	body := NewSessionRequest(deviceID, k)
 	body.Service = service
 	if err := c.do(ctx, http.MethodPost, "/v1/cli/workload/exec/session", body, &out); err != nil {
 		return nil, err
