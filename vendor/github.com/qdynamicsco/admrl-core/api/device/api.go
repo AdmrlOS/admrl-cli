@@ -507,7 +507,25 @@ const ScreenshotResponseVersion = 2
 // RecoveryKeyMessage carries a staged disk encryption recovery key to the backend.
 type RecoveryKeyMessage struct {
 	RecoveryKey string `json:"recovery_key" cbor:"1,keyasint"`
+	// TPMOwner escrows the TPM hierarchy values before the device sets them
+	// (specs/tpm-sealing-A1.md). Absent from every agent that does not take
+	// ownership. A message that carries it may leave RecoveryKey empty.
+	TPMOwner *TPMOwnerEscrow `json:"tpm_owner,omitempty" cbor:"2,keyasint,omitempty"`
 }
+
+// TPMOwnerEscrow is the three TPM hierarchy authorisation values, 32 bytes
+// each.
+type TPMOwnerEscrow struct {
+	Owner       []byte `json:"owner" cbor:"1,keyasint"`
+	Endorsement []byte `json:"endorsement" cbor:"2,keyasint"`
+	Lockout     []byte `json:"lockout" cbor:"3,keyasint"`
+}
+
+// RecoveryKeyReplyTPMOwner is the signed reply body that acknowledges
+// TPMOwner. The older reply "ok" acknowledges the recovery key only: an old
+// backend sends it for any message with a recovery key and never stores the
+// owner values.
+const RecoveryKeyReplyTPMOwner = "ok-tpm-owner"
 
 // RemoteUnlockSecretMessage registers the device's remote-unlock secret with
 // the backend on backend.<id>.remote_unlock_secret (request/reply, reply

@@ -78,7 +78,7 @@ func (e *Env) newRoot() *cobra.Command {
 	add(grpSession, e.loginCmd(), e.whoamiCmd(), e.logoutCmd(), e.useOrgCmd())
 	add(grpDevices, e.getCmd(), e.editCmd(), e.applyCmd(), e.diffCmd(), e.moveCmd(), e.overrideCmd(),
 		e.watchCmd(), e.diagnoseCmd(), e.dumpCmd(), e.stateCmd(), e.probeCmd(), e.rollbackCmd2(), e.deviceCmd(), e.onboardCmd(), e.buildCmd(), e.boardGroup(), e.localGroup(), e.claimCmd(),
-		e.duplicateGroup("fleets", "fleet"), e.duplicateGroup("configurations", "configuration"))
+		e.duplicateGroup("fleets", "fleet", e.bootloaderGroup()), e.duplicateGroup("configurations", "configuration"))
 	add(grpRollout, e.rolloutCmd())
 	add(grpAccess, e.shellCmd(), e.execCmdTree(), e.cpCmd2(), e.devGroup(), e.edgewireGroup(), e.rescueGroup(), e.controlGroup(), e.approveGroup(), e.secretGroup(), e.registryGroup())
 	add(grpOther, e.completionCmd(), e.versionCmd(), e.helpCmd(root))
@@ -679,7 +679,7 @@ func (e *Env) rollbackCmd2() *cobra.Command {
 		e.completeDeviceThen("system", "agent"))
 }
 
-func (e *Env) duplicateGroup(plural, alias string) *cobra.Command {
+func (e *Env) duplicateGroup(plural, alias string, more ...*cobra.Command) *cobra.Command {
 	var f dupFlags
 	word := singular(plural)
 	sub := &cobra.Command{
@@ -694,7 +694,11 @@ func (e *Env) duplicateGroup(plural, alias string) *cobra.Command {
 	}
 	f.bind(sub.Flags())
 	enum(sub, "output", "yaml", "json")
-	g := group(plural, "work with "+plural+" (duplicate)", "", "  admrl "+plural+" duplicate <id|name> --name N", sub)
+	verbs := "duplicate"
+	for _, m := range more {
+		verbs += ", " + m.Name()
+	}
+	g := group(plural, "work with "+plural+" ("+verbs+")", "", "  admrl "+plural+" duplicate <id|name> --name N", append([]*cobra.Command{sub}, more...)...)
 	g.Aliases = []string{alias}
 	return g
 }

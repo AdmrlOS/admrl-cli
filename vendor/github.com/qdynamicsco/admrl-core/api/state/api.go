@@ -692,6 +692,7 @@ const (
 	BootReasonKexec             = "kexec"           // nothing recorded, but this kernel was started by kexec_file_load
 	BootReasonRollback          = "rollback"        // slot rollback by the bootloader
 	BootReasonManualRollback    = "manual_rollback" // operator-requested slot rollback
+	BootReasonBootloaderHop     = "bootloader_hop"  // fleet bootloader setting: first boot through admiral-boot
 )
 
 // BootReason is one journal entry. It is written just before the action is

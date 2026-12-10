@@ -83,6 +83,41 @@ type DevicePolicy struct {
 	Network *NetworkPolicy `json:"network,omitempty" yaml:"network,omitempty" cbor:"7,keyasint,omitempty"`
 	// Identity holds the device identity key settings.
 	Identity *IdentityPolicy `json:"identity,omitempty" yaml:"identity,omitempty" cbor:"8,keyasint,omitempty"`
+	// Bootloader is which bootloader the device should run. Server-derived
+	// from the fleet's bootloader setting; not user-editable through the
+	// policy API. Sent only to agents with FeatureBootloaderPolicy.
+	Bootloader *BootloaderPolicy `json:"bootloader,omitempty" yaml:"bootloader,omitempty" cbor:"9,keyasint,omitempty"`
+}
+
+// BootloaderPolicy.Kind values.
+const (
+	BootloaderGRUB        = "grub"
+	BootloaderAdmiralBoot = "admiral-boot"
+)
+
+// BootloaderPolicy is which bootloader the device should run
+// (specs/admiral-boot-wave5.md).
+type BootloaderPolicy struct {
+	// Kind: empty (default) changes nothing. BootloaderAdmiralBoot moves the
+	// device to the admiral-boot loader, keeping GRUB as the firmware's
+	// second boot entry. BootloaderGRUB moves a device that has not been
+	// finalized back to GRUB.
+	Kind string `json:"kind,omitempty" yaml:"kind,omitempty" cbor:"1,keyasint,omitempty"`
+	// Finalize also makes the loader the removable-media boot file, which
+	// removes the firmware's own fallback to GRUB. Only with
+	// BootloaderAdmiralBoot.
+	Finalize bool `json:"finalize,omitempty" yaml:"finalize,omitempty" cbor:"2,keyasint,omitempty"`
+}
+
+// valid reports whether b is a wire-valid section.
+func (b *BootloaderPolicy) valid() bool {
+	switch b.Kind {
+	case "", BootloaderGRUB:
+		return !b.Finalize
+	case BootloaderAdmiralBoot:
+		return true
+	}
+	return false
 }
 
 // IdentityRekeyMLDSA87 is the one valid IdentityPolicy.Rekey value
@@ -496,6 +531,9 @@ func (p *DevicePolicy) Validate() []PolicyIssue {
 	if i := p.Identity; i != nil && i.Rekey != "" && i.Rekey != IdentityRekeyMLDSA87 {
 		out = append(out, PolicyIssue{"identity.rekey", fmt.Sprintf("must be empty or %q", IdentityRekeyMLDSA87)})
 	}
+	if b := p.Bootloader; b != nil && !b.valid() {
+		out = append(out, PolicyIssue{"bootloader", fmt.Sprintf("kind must be empty, %q or %q; finalize only with %q", BootloaderGRUB, BootloaderAdmiralBoot, BootloaderAdmiralBoot)})
+	}
 	return out
 }
 
@@ -508,7 +546,8 @@ func (p *DevicePolicy) IsZero() bool {
 		(p.RegistryProxy == nil || p.RegistryProxy.Mode == "") &&
 		(p.EdgeWire == nil || *p.EdgeWire == EdgeWirePolicy{}) &&
 		(p.Network == nil || p.Network.IgnoreTLSProxyOnly == nil && p.Network.HubPQ == "") &&
-		(p.Identity == nil || p.Identity.Rekey == "")
+		(p.Identity == nil || p.Identity.Rekey == "") &&
+		(p.Bootloader == nil || *p.Bootloader == BootloaderPolicy{})
 }
 
 func (c *ConnectivityPolicy) isZero() bool {
@@ -640,6 +679,9 @@ func Resolve(layers ...*DevicePolicy) *DevicePolicy {
 		if i := l.Identity; i != nil && i.Rekey != "" {
 			out.Identity = &IdentityPolicy{Rekey: i.Rekey}
 		}
+		if b := l.Bootloader; b != nil && b.Kind != "" {
+			out.Bootloader = &BootloaderPolicy{Kind: b.Kind, Finalize: b.Finalize}
+		}
 	}
 	// Drop empty blocks so the wire form only carries what was set.
 	if *out.Health == (HealthPolicy{}) {
@@ -713,6 +755,11 @@ type Effective struct {
 
 	// IdentityRekey: see IdentityPolicy. Empty when unset or invalid.
 	IdentityRekey string
+
+	// Bootloader, BootloaderFinalize: see BootloaderPolicy. Empty and false
+	// when unset or invalid.
+	Bootloader         string
+	BootloaderFinalize bool
 
 	// Clamped lists the paths whose requested value was out of range or
 	// malformed and was replaced (bad list entries are dropped).
@@ -887,6 +934,13 @@ func EffectiveOf(p *DevicePolicy) Effective {
 			e.Clamped = append(e.Clamped, "identity.rekey")
 		}
 	}
+	if p != nil && p.Bootloader != nil && *p.Bootloader != (BootloaderPolicy{}) {
+		if p.Bootloader.valid() {
+			e.Bootloader, e.BootloaderFinalize = p.Bootloader.Kind, p.Bootloader.Finalize
+		} else {
+			e.Clamped = append(e.Clamped, "bootloader")
+		}
+	}
 	e.EdgeWireMaxSessions = e.num(w.MaxSessions, LimitEdgeWireMaxSessions)
 	e.EdgeWireRescueSlots = e.num(w.RescueSlots, LimitEdgeWireRescueSlots)
 	if e.EdgeWireRescueSlots >= e.EdgeWireMaxSessions {
@@ -924,6 +978,10 @@ func (e Effective) Policy() *DevicePolicy {
 	var id *IdentityPolicy
 	if e.IdentityRekey != "" {
 		id = &IdentityPolicy{Rekey: e.IdentityRekey}
+	}
+	var bl *BootloaderPolicy
+	if e.Bootloader != "" {
+		bl = &BootloaderPolicy{Kind: e.Bootloader, Finalize: e.BootloaderFinalize}
 	}
 	return &DevicePolicy{
 		Health: &HealthPolicy{
@@ -979,8 +1037,9 @@ func (e Effective) Policy() *DevicePolicy {
 			MaxStdio:      i(e.EdgeWireMaxStdio),
 			AcceptTimeout: DurationOf(e.EdgeWireAcceptTimeout),
 		},
-		Network:  &NetworkPolicy{IgnoreTLSProxyOnly: &e.IgnoreTLSProxyOnly, HubPQ: e.HubPQ},
-		Identity: id,
+		Network:    &NetworkPolicy{IgnoreTLSProxyOnly: &e.IgnoreTLSProxyOnly, HubPQ: e.HubPQ},
+		Identity:   id,
+		Bootloader: bl,
 	}
 }
 

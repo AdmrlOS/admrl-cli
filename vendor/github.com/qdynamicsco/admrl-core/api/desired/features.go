@@ -38,6 +38,7 @@ const (
 	FeatureConfigs            = "configs"             // Configs (amended D6)
 	FeatureSystemd            = "systemd"             // Systemd (device onboard)
 	FeatureEnvelope           = "envelope"            // verifies signed envelopes, api/envelope (not a service feature)
+	FeatureBootloaderPolicy   = "bootloader.policy"   // DevicePolicy.Bootloader (not a service feature)
 )
 
 // FeatureNamePattern is the grammar of a feature name.
@@ -49,7 +50,7 @@ var featureNameRe = regexp.MustCompile(FeatureNamePattern)
 // sorted.
 func KnownFeatures() []string {
 	return []string{
-		FeatureConfigs, FeatureDepsCompleted, FeatureDepsHealthy, FeatureDevices, FeatureEnvelope, FeatureHealth,
+		FeatureBootloaderPolicy, FeatureConfigs, FeatureDepsCompleted, FeatureDepsHealthy, FeatureDevices, FeatureEnvelope, FeatureHealth,
 		FeatureInit, FeatureLabels, FeatureLimitsCPU, FeatureLimitsMemLow, FeatureLimitsPids,
 		FeatureLimitsShm, FeatureLimitsSysctls, FeatureLimitsUlimits, FeatureNetDNS, FeatureNetNames,
 		FeatureProcessArgs, FeatureProcessUser, FeatureRestartMax, FeatureSecurityCaps,

@@ -78,6 +78,12 @@ type SystemHeader struct {
 	// ReleaseAware: the agent verifies UpdateOperation.Releases. A backend
 	// never sends Releases to an agent that does not report it.
 	ReleaseAware bool `json:"release_aware,omitempty" cbor:"11,keyasint,omitempty"`
+	// LoaderSignatureAware: the agent stores an UpdateFile of kind
+	// FileKindAuthenticode whose Target is FileTargetAdmiralBoot. Only an
+	// org-enrolled agent whose ESP holds the admiral-boot loader reports it. A
+	// backend never sends that file to an agent that does not report it: an
+	// agent that cannot take it refuses the whole operation.
+	LoaderSignatureAware bool `json:"loader_signature_aware,omitempty" cbor:"12,keyasint,omitempty"`
 }
 
 type SystemState struct {
@@ -122,16 +128,22 @@ type UpdateFile struct {
 	Deltas []FileDelta `json:"deltas,omitempty" cbor:"5,keyasint,omitempty" bson:"deltas,omitempty"`
 	// Kind is empty for a slot file. FileKindAuthenticode marks an org
 	// Authenticode signature: URL/SHA256 serve a DER PKCS#7 ContentInfo that
-	// the device attaches to the PE file at Target (a Path of the same
-	// operation). It is never written to the slot as a file. Devices that
-	// predate it ignore the key and treat the entry as a slot file, so the
-	// backend sends it only to devices enrolled with an org authority.
+	// the device attaches to the PE file named by Target. It is never written
+	// to the slot as a file. Target FileTargetAdmiralBoot names the
+	// admiral-boot loader carried in the rootfs of the same operation (not a
+	// Path). An agent that does not handle the kind refuses the whole
+	// operation, so the backend sends it only to an agent that reports the
+	// matching capability (SystemHeader.LoaderSignatureAware).
 	Kind   string `json:"kind,omitempty" cbor:"6,keyasint,omitempty" bson:"kind,omitempty"`
 	Target string `json:"target,omitempty" cbor:"7,keyasint,omitempty" bson:"target,omitempty"`
 }
 
 // FileKindAuthenticode is UpdateFile.Kind for an org Authenticode signature.
 const FileKindAuthenticode = "authenticode"
+
+// FileTargetAdmiralBoot is UpdateFile.Target for the org signature of the
+// admiral-boot loader in the rootfs of the operation's release.
+const FileTargetAdmiralBoot = "admiral-boot/admiral-boot.efi"
 
 // ComponentMCUFirmware is UpdateOperation.Component for a microcontroller
 // agent's signed MCUboot application image (URL/SHA256/Version). The device
@@ -239,6 +251,48 @@ type BoardArtifact struct {
 	Dev *BoardDev `json:"dev,omitempty" cbor:"13,keyasint,omitempty" bson:"dev,omitempty"`
 	// Signatures is the algorithm-tagged list over Statement() (sigverify).
 	Signatures []sigverify.Sig `json:"signatures,omitempty" cbor:"14,keyasint,omitempty" bson:"signatures,omitempty"`
+	// LoaderStatement is the boot statement the admiral-boot loader starts
+	// this board with (admiral-boot wave 4, W4-D11). Nil for a board that only
+	// GRUB boots. The two blobs authenticate themselves (release signatures
+	// the loader and the agent verify), so, like the URLs, the descriptor is
+	// not part of Statement(): an agent that does not know the field installs
+	// the board as before.
+	LoaderStatement *BoardLoaderStatement `json:"loader_statement,omitempty" cbor:"15,keyasint,omitempty" bson:"loader_statement,omitempty"`
+}
+
+// BoardLoaderStatement describes the two slot files of a board's boot
+// statement: the statement (kernel, initrd and board.dtb of one base release)
+// and its signatures. They are written into each slot as
+// BoardLoaderStatementFile and BoardLoaderSignaturesFile, the names the loader
+// reads; the shared board image has no boot statement of its own.
+type BoardLoaderStatement struct {
+	Statement  BoardDispatchBlob `json:"statement" cbor:"1,keyasint" bson:"statement"`
+	Signatures BoardDispatchBlob `json:"signatures" cbor:"2,keyasint" bson:"signatures"`
+}
+
+const (
+	// BoardLoaderStatementFile and BoardLoaderSignaturesFile are the fixed
+	// slot paths of a board's boot statement and its signatures.
+	BoardLoaderStatementFile  = "boot.stmt"
+	BoardLoaderSignaturesFile = "boot.sigs"
+	// MaxBoardLoaderStatementSize and MaxBoardLoaderSignaturesSize are the
+	// loader's own bounds for the two files (BSP boot_statement.py).
+	MaxBoardLoaderStatementSize  = 4104
+	MaxBoardLoaderSignaturesSize = 98304
+)
+
+// Validate checks the two descriptors' shape, not the statement.
+func (b *BoardLoaderStatement) Validate() error {
+	if b == nil {
+		return badField("loader_statement")
+	}
+	if b.Statement.Validate(MaxBoardLoaderStatementSize) != nil {
+		return badField("loader_statement.statement")
+	}
+	if b.Signatures.Validate(MaxBoardLoaderSignaturesSize) != nil {
+		return badField("loader_statement.signatures")
+	}
+	return nil
 }
 
 // BoardDev restricts a dev board artifact to named devices and a window.
@@ -441,6 +495,14 @@ func (a *BoardArtifact) Validate() error {
 	}
 	if a.Dev != nil {
 		if err := a.Dev.Validate(); err != nil {
+			return err
+		}
+	}
+	if a.LoaderStatement != nil {
+		if a.BootSignature == nil {
+			return badField("loader_statement")
+		}
+		if err := a.LoaderStatement.Validate(); err != nil {
 			return err
 		}
 	}
