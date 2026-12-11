@@ -411,6 +411,12 @@ func TestBuildRefusals(t *testing.T) {
 		{"compose errors", func(w *buildWorld) {
 			w.writeFile("compose.yaml", "services:\n  web:\n    build: .\n")
 		}, nil, 1, "nothing was built"},
+		{"encrypted disk image", func(w *buildWorld) {
+			w.writeFile("admiral.yaml", "board: x86\ninstall:\n  requireDiskEncryption: true\n")
+		}, []string{"--format", "img"}, 2, "install.requireDiskEncryption needs --format iso"},
+		{"encrypted installer", func(w *buildWorld) {
+			w.writeFile("admiral.yaml", "board: x86\ninstall:\n  requireDiskEncryption: true\n")
+		}, []string{"--format", "iso"}, 0, ""},
 		{"no board", nil, []string{"--board", ""}, 2, "which board?"},
 		{"bad format", nil, []string{"--format", "vmdk"}, 2, "--format must be iso or img"},
 		{"admiral.yaml unknown key", func(w *buildWorld) { w.writeFile("admiral.yaml", "board: x86\nwifi: on\n") }, nil, 2, `unknown key "wifi"`},

@@ -340,6 +340,11 @@ install:                      # all default false
   requireTPM: false
 ```
 
+`install.requireDiskEncryption: true` needs `format: iso`. A disk image carries
+the compose app in its main partition, which the first boot would have to wipe
+to encrypt, so `admrl build` refuses it; the ISO installer encrypts the disk
+first and preloads after.
+
 Unknown keys are errors that name the key. There are no name, fleet,
 organisation or token fields: a standalone device has none until it is claimed.
 

@@ -516,6 +516,12 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 		}
 		format = board.Formats[0]
 	}
+	// A disk image carries the compose app in its main partition, and the
+	// first boot that encrypts main refuses to wipe a preload: the device
+	// would stop at boot. The ISO installer encrypts first and preloads after.
+	if format == mediaindex.FormatIMG && in.cfg.Install.RequireDiskEncryption {
+		return usageErr("install.requireDiskEncryption needs --format iso: a disk image preloads the compose app in the partition its first boot would encrypt")
+	}
 
 	var idx mediaindex.Index
 	if err := publicGet(ctx, c, mediaindex.PathIndex, indexQuery(board.ID, format), &idx); err != nil {
