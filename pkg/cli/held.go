@@ -341,6 +341,24 @@ var deviceRefusals = map[string]string{
 	"replay_full":       "the device's record of used command approvals is full; it takes new commands again as older approvals expire",
 	"replay_store":      "the device cannot write its record of used command approvals (its storage); it refuses commands until that is fixed",
 	"control_action":    "the configuration carries a control action, which a configuration approval never covers; send the action as its own command",
+	// The approval check itself (admrl-core orgcontrol.Verify), from the
+	// device's side: the API table words these for an upload.
+	"set_version":       "the approval was signed under a newer key set version than the device holds: it is behind and walks forward when the chain reaches it (on reconnect, a configuration push or its next update check); check with 'admrl control verify', then approve again",
+	"malformed":         "the device could not read the approval",
+	"no_key_set":        "the device holds no key set",
+	"query":             "the device could not tell what the message is (its class or fleet)",
+	"content":           "the device could not compute what the message carries, so it cannot match it to the approval",
+	"envelope":          "a device taking its first key set needs it in a message that passed the signed-envelope check",
+	"release_required":  "the device enforces your key set and the update operation carried no release statement; approve the release ('admrl approve list --device ID')",
+	"below_floor":       "the release's sequence is below the newest one the device has installed for that component (no downgrade)",
+	"floor_store":       "the device cannot read or write its record of installed release sequences (its storage); it refuses updates until that is fixed",
+	"store":             "the device cannot read or write its key set storage",
+	"version":           "the key set the device was sent does not continue the version it holds",
+	"previous":          "the key set the device was sent has fewer signatures of the device's current set than its threshold",
+	"seal_missing":      "a sealed secret file the configuration names was not delivered with it",
+	"seal_open_failed":  "a sealed secret file does not open with the device's seal key",
+	"seal_unapproved":   "a sealed secret file is not the one the approval covers",
+	"seal_key_mismatch": "the sealed files were made for another seal key than this device's; re-seal them for this device",
 }
 
 // deviceRefused is the device's reason of a 409 device_refused_approval

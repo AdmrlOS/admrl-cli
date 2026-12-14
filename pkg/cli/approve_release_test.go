@@ -460,3 +460,25 @@ func TestEnvFingerprint(t *testing.T) {
 		t.Fatal("name not part of the fingerprint")
 	}
 }
+
+// Every reason the agent can give for refusing an approval (admiral-init
+// internal/orgcontrol Reason and its Reason* names) reads from the device's
+// side: never blaming the API, never a bare code. set_version is the one an
+// operator meets when a device is behind the key set.
+func TestDeviceRefusalTextCoversAgentReasons(t *testing.T) {
+	agent := []string{"malformed", "no_key_set", "query", "org", "set_version", "version", "class", "lifetime",
+		"not_yet", "expired", "threshold", "previous", "delegate", "revoked", "delegation_class", "scope",
+		"delegation_not_yet", "delegation_expired", "delegation_threshold", "proof", "content", "envelope",
+		"approval_required", "replayed", "replay_full", "replay_store", "control_action", "superseded",
+		"release_required", "below_floor", "floor_store", "seal_missing", "seal_open_failed", "seal_unapproved",
+		"seal_key_mismatch", "store"}
+	for _, r := range agent {
+		got := refusalText(r)
+		if !strings.HasPrefix(got, r+": ") || strings.Contains(got, "the API") {
+			t.Errorf("%s: %q", r, got)
+		}
+	}
+	if got := refusalText("set_version"); !strings.Contains(got, "behind") {
+		t.Errorf("set_version: %q", got)
+	}
+}
