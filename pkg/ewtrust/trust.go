@@ -13,11 +13,11 @@ import (
 	"github.com/AdmrlOS/admiral-edgewire-platform/trust"
 )
 
-// trustEnv names a file that replaces the embedded trust file (development
+// TrustEnv names a file that replaces the embedded trust file (development
 // against a non-production backend). It is deliberately a file, not a flag:
 // a ProxyCommand line written into ~/.ssh/config should not be able to swap
 // the keys the CLI trusts.
-const trustEnv = "ADMRL_EDGEWIRE_TRUST"
+const TrustEnv = "ADMRL_EDGEWIRE_TRUST"
 
 // ErrNoTrust is returned when no issuer keys are available. The CLI must not
 // dial on an unverified grant: a compromised or spoofed API could otherwise
@@ -86,10 +86,10 @@ func LoadTrust() (*rescue.Chain, error) {
 // JSON returns the trust file: the file named by $ADMRL_EDGEWIRE_TRUST if
 // set, else the SetOverride bytes, else the embedded production file.
 func JSON() ([]byte, error) {
-	if p := os.Getenv(trustEnv); p != "" {
+	if p := os.Getenv(TrustEnv); p != "" {
 		b, err := os.ReadFile(p) // #nosec G304 -- operator-chosen trust override file (development only)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", trustEnv, err)
+			return nil, fmt.Errorf("%s: %w", TrustEnv, err)
 		}
 		return b, nil
 	}

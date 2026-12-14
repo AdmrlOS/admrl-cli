@@ -49,7 +49,7 @@ func entry(scope, role string, k *identity.Keypair) map[string]any {
 func file(entries ...map[string]any) []byte { return must(json.Marshal(entries)) }
 
 func TestEmbeddedProductionTrust(t *testing.T) {
-	t.Setenv(trustEnv, "")
+	t.Setenv(TrustEnv, "")
 	sum := sha256.Sum256(trustJSON)
 	if got := hex.EncodeToString(sum[:]); got != embeddedSHA256 {
 		t.Fatalf("embedded trust.json sha256 = %s, want %s", got, embeddedSHA256)
@@ -171,7 +171,7 @@ func TestJSONOverrideReplacesEmbedded(t *testing.T) {
 	if err := os.WriteFile(name, []byte("[]"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(trustEnv, name)
+	t.Setenv(TrustEnv, name)
 	raw, err := JSON()
 	if err != nil || !bytes.Equal(raw, []byte("[]")) {
 		t.Fatalf("%s %v", raw, err)
@@ -182,7 +182,7 @@ func TestJSONOverrideReplacesEmbedded(t *testing.T) {
 }
 
 func TestSetOverride(t *testing.T) {
-	t.Setenv(trustEnv, "")
+	t.Setenv(TrustEnv, "")
 	k := must(identity.Generate())
 	keys := file(entry(rescue.ScopeRescue, "", k)) // old format
 	SetOverride(keys)
@@ -201,12 +201,12 @@ func TestSetOverride(t *testing.T) {
 	if err := os.WriteFile(p, []byte(`[]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(trustEnv, p)
+	t.Setenv(TrustEnv, p)
 	if _, err := LoadTrust(); !errors.Is(err, ErrNoTrust) {
 		t.Fatalf("the file must win over the override: %v", err)
 	}
 	SetOverride(nil)
-	t.Setenv(trustEnv, "")
+	t.Setenv(TrustEnv, "")
 	if b, _ := JSON(); !bytes.Equal(b, trustJSON) {
 		t.Fatal("nil did not restore the embedded keys")
 	}

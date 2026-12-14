@@ -276,7 +276,12 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 		if errors.Is(err, ewtrust.ErrAuthFailed) {
 			return err
 		}
-		if err != nil || g.Application != kind.Application || len(g.Targets) != 1 || g.Targets[0] != kind.Target {
+		if err != nil {
+			// Usually an API whose issuer this CLI's trust does not hold (a
+			// non-production API with the embedded production trust).
+			return fmt.Errorf("the API's session grant does not verify against this CLI's EdgeWire trust (%v); refusing. An API other than production needs its trust file in %s", err, ewtrust.TrustEnv)
+		}
+		if g.Application != kind.Application || len(g.Targets) != 1 || g.Targets[0] != kind.Target {
 			return errors.New("the API granted a different kind of session than requested; refusing")
 		}
 		if es != nil && es.Mode != "" && kind.Mode != "" && es.Mode != kind.Mode {
