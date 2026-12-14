@@ -621,3 +621,29 @@ func TestLocalUnreachableClaimedDevice(t *testing.T) {
 		t.Fatalf("not marked claimed: %+v", devs)
 	}
 }
+
+// A build claim the server refuses as bad_signature also names the case a
+// lab trial hit: the device was claimed before (unpaired since), so only its
+// pairing key claims it again.
+func TestClaimRefusedSaysPairingKey(t *testing.T) {
+	w := newLocalWorld(t)
+	w.trust(t)
+	api := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/cli/whoami":
+			reply(rw, 200, "ok", map[string]any{"user_id": "u1", "expires_at": time.Now().Add(time.Hour)})
+		case "/v1" + localmode.PathClaimBuild:
+			rw.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(rw, `{"error":"bad_signature","message":"the build signature, key or timestamp is invalid"}`)
+		default:
+			reply(rw, 404, "no", nil)
+		}
+	}))
+	t.Cleanup(api.Close)
+	cd := os.Getenv("ADMRL_CONFIG_DIR")
+	_ = os.WriteFile(filepath.Join(cd, "credentials.json"), []byte(fmt.Sprintf(`{"api":%q,"token":"admrl_cli_t","user_id":"u1","expires_at":%q}`, api.URL, time.Now().Add(time.Hour).Format(time.RFC3339))), 0o600)
+	code, _, errs := cli(t, "claim", "--api", api.URL, "--org", "org-1", "--root", w.root.KID)
+	if code == 0 || !strings.Contains(errs, "build key's signature") || !strings.Contains(errs, "claimed before") || !strings.Contains(errs, "pairing key") {
+		t.Fatalf("refused claim: %d %q", code, errs)
+	}
+}

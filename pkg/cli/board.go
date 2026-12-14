@@ -671,7 +671,11 @@ func (e *Env) claim(cmd *cobra.Command, f *claimFlags, args []string) error {
 			case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
 				fmt.Fprintf(e.stderr, "%s: %s: not registered yet: the device must have been online once with this build's media. Try again when it is; or claim it with the pairing key\n", e.name(), nameOr(t))
 			case errors.As(err, &ae) && ae.Code == "bad_signature":
-				fmt.Fprintf(e.stderr, "%s: %s: %v\n", e.name(), nameOr(t), e.buildAPIError(err, "claim"))
+				// The server answers the same for a bad signature and for a
+				// device that no longer waits for a build claim (no oracle):
+				// one that was claimed before has ended its media seed, so
+				// only its pairing key claims it again.
+				fmt.Fprintf(e.stderr, "%s: %s: %v; or the device is no longer waiting for a build claim (it was claimed before): claim it with the pairing key on its console\n", e.name(), nameOr(t), e.buildAPIError(err, "claim"))
 			default:
 				fmt.Fprintf(e.stderr, "%s: %s: %v\n", e.name(), nameOr(t), docAPIError(err, "claim"))
 			}
