@@ -76,6 +76,31 @@ func TestExecNonTTYByName(t *testing.T) {
 	}
 }
 
+// The backend resolves a set's only service when none is named and the
+// device needs it in START: a compose workload runs on the set engine, which
+// has no single workload, so START without it was refused "no workload is
+// running" on every `admrl build` device (lab VMs, 2026-12-14).
+func TestExecSendsTheServiceTheBackendResolved(t *testing.T) {
+	var start execproto.StartRequest
+	f := newExecFixture(t, func(st execproto.StartRequest, rw io.ReadWriter) {
+		start = st
+		exectest.Started(rw, false)
+		exectest.Exit(rw, 0, 0)
+	})
+	f.mu.Lock()
+	f.service = "app"
+	f.mu.Unlock()
+	if code, errs := runWith(t, emptyStdin(), io.Discard, "exec", "edge-1", "--relay", "--", "true"); code != 0 {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+	if start.Service != "app" {
+		t.Fatalf("START service = %q, want the resolved %q", start.Service, "app")
+	}
+	if body := bodyJSON(t, f.api.one("POST", "/v1/cli/workload/exec/session").Body); body["service"] != nil {
+		t.Errorf("the session request named a service: %v", body["service"])
+	}
+}
+
 func TestExecByUUIDNeedsNoLookupOrOrg(t *testing.T) {
 	f := newExecFixture(t, func(_ execproto.StartRequest, rw io.ReadWriter) {
 		exectest.Started(rw, false)

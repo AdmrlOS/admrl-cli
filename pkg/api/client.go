@@ -452,6 +452,10 @@ func (c *Client) RevokeEdgeWireToken(ctx context.Context, id string) error {
 type ExecSession struct {
 	SSHSession
 	Mode string `json:"mode"`
+	// Service is the service of the device's set the backend resolved (the
+	// only one when none was named); the START request carries it. Absent
+	// from an older backend and when the device has no rendered workload.
+	Service string `json:"service,omitempty"`
 }
 
 // DevSession is a credential for one developer session (workload-dev). The

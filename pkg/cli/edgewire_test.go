@@ -47,6 +47,7 @@ type ewFixture struct {
 	execScript func(execproto.StartRequest, io.ReadWriter)
 	forceApp   string // grant this rescue application instead of workload-exec
 	forceMode  string // report this mode instead of "workload"
+	service    string // the service the exec session response resolves
 	// rescueCertForCustomer sends a rescue-root certificate with customer grants.
 	rescueCertForCustomer bool
 	// replyClose makes the web target answer once and close (an HTTP/1.0 server).
@@ -292,7 +293,7 @@ func newEWFixtureKey(t *testing.T, devKey *identity.Keypair) *ewFixture {
 				return
 			}
 			f.mu.Lock()
-			app, mode := f.forceApp, f.forceMode
+			app, mode, service := f.forceApp, f.forceMode, f.service
 			f.mu.Unlock()
 			if app == "" {
 				app = rescue.ApplicationWorkloadExec
@@ -350,6 +351,9 @@ func newEWFixtureKey(t *testing.T, devKey *identity.Keypair) *ewFixture {
 				}
 				if isExec {
 					resp["mode"] = mode
+					if service != "" {
+						resp["service"] = service
+					}
 				}
 				if f.rescueLAN.Load() {
 					resp["rescue_lan_available"] = true

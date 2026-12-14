@@ -292,7 +292,13 @@ func (e *Env) runExec(ctx context.Context, kind ExecSession, f *execFlags, devic
 		fmt.Fprintln(e.stderr, e.name()+": "+kind.Notice)
 	}
 
-	start := execproto.StartRequest{Cmd: cmd, TTY: tty, Service: f.service}
+	// The backend resolves the service (the set's only one when none is
+	// named) and the device needs it: a set has no single workload to enter.
+	service := f.service
+	if service == "" && es != nil {
+		service = es.Service
+	}
+	start := execproto.StartRequest{Cmd: cmd, TTY: tty, Service: service}
 	var resize chan execclient.Size
 	if tty {
 		start.Term = os.Getenv("TERM")
