@@ -5,3 +5,4 @@
 *.nk
 .env
 .DS_Store
+/internal/build/assembler/

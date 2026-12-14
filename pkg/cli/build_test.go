@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,6 +45,7 @@ type buildWorld struct {
 	mu      sync.Mutex
 	noMedia bool
 	engines []string
+	direct  bool // the host runs the assembler without a container
 }
 
 func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -72,19 +74,31 @@ func newBuildWorld(t *testing.T) *buildWorld {
 	w.authCfg = filepath.Join(t.TempDir(), "config.json")
 	w.writeFile("compose.yaml", "name: Shop Floor\nservices:\n  web:\n    image: ghcr.io/acme/web:1\n    restart: always\n  cache:\n    image: redis:7\n    restart: always\n")
 	t.Chdir(w.dir)
+	// A build saves a local build key in the config directory: never the user's.
+	t.Setenv("ADMRL_CONFIG_DIR", t.TempDir())
 	t.Setenv("ADMRL_API", "")
 	t.Setenv("ADMRL_API_URL", "")
 	t.Setenv("ADMRL_BUILD_USAGE", "")
 	deps := buildDeps{
-		lookPath: func(n string) (string, error) {
-			for _, e := range w.engines {
-				if e == n {
-					return "/usr/bin/" + n, nil
-				}
+		tools: func(_ context.Context, cacheDir string, _ build.Purpose, _ io.Writer) (build.Tools, error) {
+			asm := filepath.Join(cacheDir, "tools", "admrl-assemble-test")
+			if w.direct {
+				return build.Tools{Assembler: asm}, nil
 			}
-			return "", exec.ErrNotFound
+			engine, err := build.FindEngine(func(n string) (string, error) {
+				for _, e := range w.engines {
+					if e == n {
+						return "/usr/bin/" + n, nil
+					}
+				}
+				return "", exec.ErrNotFound
+			})
+			if err != nil {
+				return build.Tools{}, err
+			}
+			return build.Tools{Assembler: asm, Engine: &engine, Image: "admrl-build-tools:test"}, nil
 		},
-		runner: func(build.Engine, string) build.Runner { return w.runner },
+		runner: func(build.Tools, string) build.Runner { return w.runner },
 		auth: func() build.AuthSources {
 			return build.AuthSources{DockerConfig: w.authCfg, Helper: func(_ context.Context, _, server string) ([]byte, error) {
 				c, ok := w.helper[server]
@@ -94,12 +108,11 @@ func newBuildWorld(t *testing.T) *buildWorld {
 				return json.Marshal(map[string]string{"Username": c[0], "Secret": c[1]})
 			}}
 		},
-		cacheDir:  func() (string, error) { return w.cache, nil },
-		http:      w.srv.Client(),
-		keys:      func(string) map[string]ed25519.PublicKey { return map[string]ed25519.PublicKey{"test-v1": w.pub} },
-		now:       time.Now,
-		usageEnv:  "ADMRL_BUILD_USAGE",
-		imageFunc: func() string { return "ghcr.io/admrlos/shipwright@sha256:test" },
+		cacheDir: func() (string, error) { return w.cache, nil },
+		http:     w.srv.Client(),
+		keys:     func(string) map[string]ed25519.PublicKey { return map[string]ed25519.PublicKey{"test-v1": w.pub} },
+		now:      time.Now,
+		usageEnv: "ADMRL_BUILD_USAGE",
 	}
 	buildTestDeps = &deps
 	t.Cleanup(func() { buildTestDeps = nil })
@@ -189,7 +202,11 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string, stdin []byte, line 
 	f.argv, f.stdin = argv, append([]byte(nil), stdin...)
 	var in, out string
 	for i, a := range argv {
-		if a == "-v" && i+1 < len(argv) {
+		if i+1 >= len(argv) {
+			break
+		}
+		switch a {
+		case "-v":
 			src, dst, _ := strings.Cut(argv[i+1], ":")
 			switch {
 			case strings.HasPrefix(dst, "/in"):
@@ -197,6 +214,12 @@ func (f *fakeRunner) Run(ctx context.Context, argv []string, stdin []byte, line 
 			case strings.HasPrefix(dst, "/out"):
 				out = src
 			}
+		case "--spec": // a direct run names host paths
+			if !strings.HasPrefix(argv[i+1], "/in/") {
+				in = filepath.Dir(argv[i+1])
+			}
+		case "--out":
+			out = argv[i+1]
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(in, "build.json"))
@@ -265,7 +288,8 @@ func TestBuildEndToEnd(t *testing.T) {
 	}
 	r := w.runner
 	// The container command line.
-	if r.argv[0] != "/usr/bin/docker" || r.argv[1] != "run" || !contains(r.argv, "--read-only") || !contains(r.argv, "ghcr.io/admrlos/shipwright@sha256:test") {
+	if r.argv[0] != "/usr/bin/docker" || r.argv[1] != "run" || !contains(r.argv, "--read-only") || !contains(r.argv, "admrl-build-tools:test") ||
+		!contains(r.argv, filepath.Join(w.cache, "tools", "admrl-assemble-test")+":/usr/local/bin/admrl-assemble:ro") {
 		t.Errorf("argv %q", r.argv)
 	}
 	if r.inMode != 0o700 {
@@ -400,7 +424,8 @@ func TestBuildRefusals(t *testing.T) {
 		{"engine cannot start image", func(w *buildWorld) {
 			w.runner.code = 125
 			w.runner.lines = []string{"Unable to find image locally", "docker: Error response from daemon: denied"}
-		}, nil, 1, "docker could not run the image tools (ghcr.io/admrlos/shipwright@sha256:test, exit 125): Unable to find image locally; docker: Error response from daemon: denied"},
+		}, nil, 1, "docker could not run the build tools (admrl-build-tools:test, exit 125): Unable to find image locally; docker: Error response from daemon: denied"},
+		{"direct", func(w *buildWorld) { w.direct, w.engines = true, nil }, nil, 0, ""},
 		{"features", func(w *buildWorld) {
 			w.tamper = func(x *mediaindex.Index) { x.Features = []string{"labels"} }
 			w.writeFile("compose.yaml", "services:\n  web:\n    image: nginx\n    restart: always\n    init: true\n")
@@ -512,7 +537,7 @@ func TestBuildBoards(t *testing.T) {
 func TestBuildHelpHidesDevKnobs(t *testing.T) {
 	for _, args := range [][]string{{"build", "--help"}, {"build", "boards", "--help"}, {"--help"}} {
 		_, out, _ := cli(t, args...)
-		for _, w := range []string{"ADMRL_BUILD_USAGE", "ADMRL_BUILD_IMAGE", "--api", "--pair-url"} {
+		for _, w := range []string{"ADMRL_BUILD_USAGE", "--api", "--pair-url"} {
 			if strings.Contains(out, w) && !(w == "--api" && args[0] == "--help") {
 				t.Errorf("%v help mentions %s", args, w)
 			}

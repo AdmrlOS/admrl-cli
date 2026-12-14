@@ -355,18 +355,29 @@ How it builds:
   release signing keys built into `admrl`, then the downloaded files against the
   sha256 and size in them; anything else is refused. Downloads resume and are
   kept in `<user cache dir>/admrl/media/<sha256>` for the next build.
-- The image tools run in a container (`ghcr.io/admrlos/shipwright`, pinned per
-  `admrl` release) with Docker, or Podman when `docker` is not installed: no
-  privileges, all capabilities dropped, read-only root, work on a tmpfs. The
-  container pulls the compose images for the board's architecture.
+- The assembler is part of `admrl` (a Linux binary embedded in every release,
+  unpacked to `<user cache dir>/admrl/media/tools/`). It pulls the compose
+  images for the board's architecture and writes the media without mounts,
+  loop devices or privileges.
+- On Linux with the image tools installed (e2fsprogs 1.47+, btrfs-progs 6.6+,
+  mtools 4.0.43+, xorriso 1.5+, util-linux sfdisk 2.38+; the assembler checks
+  the versions) it runs directly, working beside the cache. Everywhere else it
+  runs in a container with Docker, or Podman when `docker` is not installed:
+  all capabilities dropped, read-only root, work on a tmpfs, the assembler
+  mounted read-only. The container's image, `admrl-build-tools:<hash>`, is
+  built on your machine on first use (about two minutes) from public Debian
+  packages only: a base pinned by digest and packages from one
+  snapshot.debian.org date, so every machine builds the same image. Nothing is
+  pulled from an Admiral registry. An `admrl` release with a changed image
+  builds a new one and removes the old.
 - Registry credentials: for exactly the registries the compose file names,
   `admrl` reads what `docker login` stored (`~/.docker/config.json`, credential
-  helpers, and Podman's `auth.json`) and passes them to the container on its
+  helpers, and Podman's `auth.json`) and passes them to the assembler on its
   standard input. Nothing is mounted from `~/.docker` or written to disk. For a
   private registry, run `docker login <registry>` first.
 - The output is `admiral-<board>-<compose name>.<format>` beside the compose
   file (mode 0644), or `-o FILE`. Progress goes to stderr, the path to stdout.
-  Ctrl-C stops the container and exits 130.
+  Ctrl-C stops the build and exits 130.
 
 What the device sends before it is claimed (the build prints one line per tier):
 

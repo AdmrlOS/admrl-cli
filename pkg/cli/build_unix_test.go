@@ -32,7 +32,7 @@ func (b *blockingRunner) Run(ctx context.Context, _ []string, _ []byte, line fun
 func TestBuildCtrlC(t *testing.T) {
 	w := newBuildWorld(t)
 	br := &blockingRunner{started: make(chan struct{}), stopped: make(chan struct{})}
-	buildTestDeps.runner = func(build.Engine, string) build.Runner { return br }
+	buildTestDeps.runner = func(build.Tools, string) build.Runner { return br }
 	type result struct {
 		code     int
 		out, err string

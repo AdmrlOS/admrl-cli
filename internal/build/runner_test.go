@@ -10,33 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qdynamicsco/admrl-cli/internal/onboard"
 )
-
-func TestRunArgs(t *testing.T) {
-	got := RunArgs("admrl-build-abc", "ghcr.io/admrlos/shipwright@sha256:00", "/c/in", "/o/out", 6*gib)
-	want := []string{
-		"run", "--rm", "-i", "--name", "admrl-build-abc",
-		"--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges",
-		"--tmpfs", "/tmp:rw,exec,size=6g",
-		"-v", "/c/in:/in:ro", "-v", "/o/out:/out",
-		"ghcr.io/admrlos/shipwright@sha256:00", "assemble", "--spec", "/in/build.json",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("argv\n got %q\nwant %q", got, want)
-	}
-	for _, a := range got {
-		if a == "--privileged" || strings.Contains(a, "docker.sock") || strings.Contains(a, ".docker") {
-			t.Errorf("forbidden argument %q", a)
-		}
-	}
-}
 
 func TestTmpfsSize(t *testing.T) {
 	cases := []struct {
@@ -52,30 +31,6 @@ func TestTmpfsSize(t *testing.T) {
 		if got := TmpfsSize(c.base, c.images); got != c.want {
 			t.Errorf("TmpfsSize(%d, %d) = %d GiB, want %d GiB", c.base, c.images, got/gib, c.want/gib)
 		}
-	}
-}
-
-func TestImageOverride(t *testing.T) {
-	t.Setenv(ImageEnv, "")
-	if Image() != ToolsImage {
-		t.Error("default image")
-	}
-	t.Setenv(ImageEnv, "local/shipwright:dev")
-	if Image() != "local/shipwright:dev" {
-		t.Error("override")
-	}
-	if !strings.HasPrefix(ToolsImage, "ghcr.io/admrlos/shipwright") {
-		t.Errorf("ToolsImage %s", ToolsImage)
-	}
-}
-
-func TestToolsImagePinnedByDigest(t *testing.T) {
-	if !regexp.MustCompile(`^ghcr\.io/admrlos/shipwright(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$`).MatchString(ToolsImage) {
-		t.Errorf("ToolsImage %q must be pinned by @sha256:<64 hex>, not a tag", ToolsImage)
-	}
-	t.Setenv(ImageEnv, "")
-	if !strings.Contains(Image(), "@sha256:") {
-		t.Errorf("default Image() %q is not a digest reference", Image())
 	}
 }
 

@@ -3,27 +3,44 @@
 package cli
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qdynamicsco/admrl-cli/internal/build"
 )
 
-// TestBuildRealEngine runs the real docker/podman command line against a
-// stub assembler image (ADMRL_BUILD_DOCKER_TEST=<image>, built from
-// testdata/stub-assembler): read-only root, no capabilities, tmpfs, the IN
-// and OUT mounts, registry auth on stdin, progress on stderr and the output
-// rename. Gated: it needs a container engine and the image.
+// TestBuildRealEngine runs the real docker/podman command line: the tools
+// image built locally from tools.Dockerfile, with testdata/stub-assembler/
+// assemble.sh mounted as the assembler: read-only root, no capabilities,
+// tmpfs, the IN and OUT mounts, registry auth on stdin, progress on stderr
+// and the output rename. Gated (ADMRL_BUILD_ENGINE_TEST=1): it needs a
+// container engine and builds the image on first use.
 func TestBuildRealEngine(t *testing.T) {
-	image := os.Getenv("ADMRL_BUILD_DOCKER_TEST")
-	if image == "" {
-		t.Skip("set ADMRL_BUILD_DOCKER_TEST=<stub image> to run against a real container engine")
+	if os.Getenv("ADMRL_BUILD_ENGINE_TEST") != "1" {
+		t.Skip("set ADMRL_BUILD_ENGINE_TEST=1 to run against a real container engine")
 	}
+	stub, err := os.ReadFile(filepath.Join("testdata", "stub-assembler", "assemble.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write(stub)
+	_ = zw.Close()
 	w := newBuildWorld(t)
-	buildTestDeps.lookPath = exec.LookPath
 	buildTestDeps.runner = defaultBuildDeps.runner
-	buildTestDeps.imageFunc = func() string { return image }
+	buildTestDeps.tools = func(ctx context.Context, cacheDir string, p build.Purpose, log io.Writer) (build.Tools, error) {
+		env := build.HostToolsEnv(cacheDir, log, nil)
+		env.AssemblerGz = gz.Bytes()
+		env.GOOS = "container" // always the engine, also on a Linux host with the tools
+		return build.PrepareTools(ctx, env, p)
+	}
 	if err := os.WriteFile(w.authCfg, []byte(`{"auths":{"ghcr.io":{"auth":"dTpnaGNyLXB3"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

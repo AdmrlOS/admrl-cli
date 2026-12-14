@@ -81,7 +81,11 @@ func (e *Env) boardCheck(ctx context.Context, f *boardFlags) error {
 		return usageErr("%v", err)
 	}
 	d := currentBuildDeps()
-	engine, err := build.FindEngine(d.lookPath)
+	cacheDir, err := d.cacheDir()
+	if err != nil {
+		return err
+	}
+	tools, err := d.tools(ctx, cacheDir, build.PurposeBoardCheck, e.stderr)
 	if err != nil {
 		return err
 	}
@@ -99,10 +103,6 @@ func (e *Env) boardCheck(ctx context.Context, f *boardFlags) error {
 	var ref updates.BoardArtifact
 	if err := json.Unmarshal(idx.BoardArtifact, &ref); err != nil || ref.URL == "" {
 		return errors.New("the media index's board artifact is not readable")
-	}
-	cacheDir, err := d.cacheDir()
-	if err != nil {
-		return err
 	}
 	cache := &build.Cache{Dir: cacheDir, HTTP: d.http}
 	fmt.Fprintf(e.stderr, "board: checking %s against %s release %s\n", src.Top, cfg.Board, idx.SystemVersion)
@@ -143,15 +143,14 @@ func (e *Env) boardCheck(ctx context.Context, f *boardFlags) error {
 	})
 	var out bytes.Buffer
 	name := "admrl-check-" + randHex(6)
-	image := d.imageFunc()
-	argv := append([]string{engine.Path}, build.CheckArgs(name, image, inW.Mount, idx.BoardSDK.SHA256, src.Top, cfg.Board, cfg.Modules)...)
+	argv := tools.CheckArgv(name, inW.Mount, inW.Root, idx.BoardSDK.SHA256, src.Top, cfg.Board, cfg.Modules)
 	r := &build.Renderer{W: e.stderr, TTY: false}
-	code, runErr := d.checkRunner(engine, name, &out).Run(ctx, argv, nil, r.Line)
+	code, runErr := d.checkRunner(tools, name, &out).Run(ctx, argv, nil, r.Line)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if runErr != nil {
-		return fmt.Errorf("run %s: %w", engine.Name, runErr)
+		return fmt.Errorf("run the build tools: %w", runErr)
 	}
 	var rep boardReport
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &rep); err != nil || len(rep.Checks) == 0 {
@@ -534,9 +533,10 @@ func (e *Env) boardGroup() *cobra.Command {
 		Use:   "check [-f admiral.yaml]",
 		Short: "run the board validator on the folder's device tree, offline",
 		Long: lines("Runs the checks the platform runs before it signs a device tree (V1 to V11: syntax, compatible strings against the",
-			"base kernel, nodes only boot firmware can change, size) in the tools container, against the DT SDK of the current",
-			"release for board.base. The SDK is downloaded once to the cache; the check itself needs no network. Exit 1 when a",
-			"check fails."),
+			"base kernel, nodes only boot firmware can change, size) with the build tools (as 'admrl build' runs them: directly",
+			"on Linux as a non-root user with python3, else in the tools container), against the DT SDK of the current release",
+			"for board.base. The SDK is downloaded once to the cache; the check itself needs no network. Exit 1 when a check",
+			"fails."),
 		Example:     lines("  admrl board check", "  admrl board check -f site/admiral.yaml"),
 		Args:        posArgs(0, 0),
 		Annotations: map[string]string{annNoStore: "1"},

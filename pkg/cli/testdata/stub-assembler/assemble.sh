@@ -1,6 +1,7 @@
 #!/bin/sh
-# Stub of `shipwright assemble` for TestBuildRealEngine: reports what the
-# container sees instead of assembling anything.
+# Stub of the assembler (`admrl-assemble assemble`) for TestBuildRealEngine,
+# mounted into the locally built tools image: reports what the container
+# sees instead of assembling anything.
 [ "$1" = assemble ] && [ "$2" = --spec ] || { echo '{"stage":"error","code":"spec","message":"usage"}' >&2; exit 2; }
 spec=$3
 out=$(sed -n 's/.*"output": *"\([^"]*\)".*/\1/p' "$spec")

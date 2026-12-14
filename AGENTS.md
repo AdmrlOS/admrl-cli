@@ -17,7 +17,7 @@ The customer command-line tool `admrl` for the Admiral control plane, module `gi
 | EdgeWire trust | embedded, overridable | trust file `[{kid, scope, role?, ed25519, mldsa65, not_after?}]`; `ADMRL_EDGEWIRE_TRUST` replaces it entirely, empty or invalid fails closed | `pkg/ewtrust` (`trust.json`, sha256 pinned in `trust_test.go`) |
 | Login store | CLI writes, SDK reads | `credentials.json`, mode 0600, in `ADMRL_CONFIG_DIR` or `<user config dir>/admrl`; lock file for concurrent sign-in (Unix) | `pkg/credentials` |
 | Admiral control plane, public media index | CLI calls out, no login | `GET /v1/public/media?board=&format=` and `/v1/public/media/boards` (admrl-core `api/mediaindex`); the index is verified against embedded release keys (production `gh-prod-v1`; staging keys when `--api`/`ADMRL_API(_URL)` names a non-production host) | `internal/build/trust.go`, `pkg/cli/build.go` |
-| Shipwright tools image (`admrl build`) | CLI runs it with the local container engine | `shipwright assemble`: admrl-core `api/standalone` `BuildSpec` (IN/build.json), `RegistryAuth` (stdin), `Progress` (stderr JSON lines) | `internal/build/runner.go` (`ToolsImage`, pinned by digest), `registry.go`, `workdir.go` |
+| admrl-core `media/assembler` (`admrl build`, `admrl board check`) | built into `cmd/admrl-assemble`, a static Linux binary embedded gzipped in the CLI (build tag `admrl_assembler`, `make build`/`dist`); run directly on a Linux host whose preflight passes, else inside the local tools image `admrl-build-tools:<dockerfile sha>-<arch>` that docker or podman builds from the embedded `internal/build/tools.Dockerfile` (pinned base digest and snapshot.debian.org date). No hosted image | `admrl-assemble assemble`/`board-check`/`preflight`: admrl-core `api/standalone` `BuildSpec` (IN/build.json), `RegistryAuth` (stdin), `Progress` (stderr JSON lines) | `internal/build/tools.go`, `assembler_embed.go`, `runner.go`, `registry.go`, `workdir.go`, `cmd/admrl-assemble` |
 | Programs embedding the command tree | call in | `cli.Run(args, stdin, stdout, stderr, cli.Config)`; extension points `Config.Name`, `ConfigDir`, `APIURL`, `EdgeWireTrust`, `Extend(*Env, root)`, `ExecSession(cmd) *ExecSession`, `DumpQuery(cmd, q)`, `Interactive`, `OpenURL`; `api.Client.Do`; `sshproxy.Options.Application` (required) | `pkg/cli/cli.go`, `pkg/cli/exec.go`, `pkg/api`, `pkg/sshproxy`; guarded by `TestExtensionPoints` in `pkg/cli/config_test.go` |
 
 ## Layout
@@ -48,7 +48,6 @@ Environment the CLI reads (from `README.md` and the code):
 | `ADMRL_NO_AUTO_LOGIN=1` | disables the inline sign-in (as `--no-login`) |
 | `ADMRL_EDGEWIRE_TRUST` | development trust file; hidden from customer help |
 | `ADMRL_ONBOARD_TOKEN` | onboard token (as `--token`) |
-| `ADMRL_BUILD_IMAGE` | replaces the pinned `admrl build` tools image; development only, not in help |
 | `ADMRL_BUILD_USAGE=off` | turns off the usage telemetry tier baked into `admrl build` media; deliberately undocumented (not in help, README or docs) |
 | `ADMRL_CONTROL_KEYS` | keys directory of `admrl control`, `admrl approve` and `admrl secret` (as `--keys`; default `~/.admrl-control`) |
 | `NO_COLOR`, `CLICOLOR_FORCE`, `TERM` | colour decision |
@@ -59,12 +58,12 @@ Environment the CLI reads (from `README.md` and the code):
 make build    # CGO_ENABLED=0, -trimpath, version ldflags -> bin/admrl
 make test     # go test -race ./...
 make vet      # go vet ./...
-make dist     # darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64 -> dist/
+make dist     # darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64 -> dist/, each with the matching Linux assembler embedded
 ```
 
 CI (`.github/workflows/ci.yaml`, `GOFLAGS=-mod=vendor`, `GOPROXY=off`): `gofmt -l cmd internal pkg` must be empty, `go vet ./...`, `go test -race -count=1 ./...`, `staticcheck ./...`, `gosec -quiet ./...`, `govulncheck ./...`, `make dist`. `go mod tidy -diff` is a local release gate, not CI. Vendored modules include modules that are not publicly fetchable; always build with `-mod=vendor`.
 
-Gated tests: `ADMRL_TEST_BINARY=<path>` runs `installed_binary_test.go` against a built binary; onboard loop tests need `ADMRL_ONBOARD_LOOP_TEST=1` and root; `ADMRL_CORE_DEVSYNC=<dir>` points the devsync drift test at an admrl-core checkout (it skips otherwise).
+Gated tests: `ADMRL_TEST_BINARY=<path>` runs `installed_binary_test.go` against a built binary; onboard loop tests need `ADMRL_ONBOARD_LOOP_TEST=1` and root; `ADMRL_CORE_DEVSYNC=<dir>` points the devsync drift test at an admrl-core checkout (it skips otherwise). `ADMRL_BUILD_ENGINE_TEST=1` builds the real tools image with docker or podman and runs `admrl build` in it against a stub assembler (`pkg/cli/build_engine_unix_test.go`). A plain `go build` has no embedded assembler; its `admrl build` explains that and exits 1, so ship only `make build`/`make dist` binaries.
 
 ## Rules for changes here
 
@@ -81,7 +80,7 @@ Gated tests: `ADMRL_TEST_BINARY=<path>` runs `installed_binary_test.go` against 
 - `internal/devsync/wire` is a copy: change admrl-core and re-copy, never edit it here.
 - Changing anything exported from `pkg/` can break programs that embed the tree; keep exported signatures stable and say so in the change.
 - Customer-facing APIs stay small: one call that returns a connection, with the plumbing inside the library.
-- `admrl build`: `ToolsImage` is always a digest reference (a test refuses a tag), bumped per CLI release to the Shipwright CI digest. Never trust an unsigned or wrong-key media index; the embedded production key list must match production `RELEASE_SIGNING_KEYS`. A failed media download says "expired" only when the signed link's expiry has passed; a 403/404 before that is "unavailable".
+- `admrl build`: never run a hosted image; the tools image is built locally from `tools.Dockerfile`, whose base is pinned by digest and whose packages come from a fixed snapshot.debian.org date (`TestNoPrivateRegistry`, `tools_test.go`). The assembler is admrl-core `media/assembler`: change it there, bump `admrl-core/media` and copy the vendored files. Board signing keys live in `media/assembler`, so a key rotation needs a core and CLI release. Never trust an unsigned or wrong-key media index; the embedded production key list must match production `RELEASE_SIGNING_KEYS`. A failed media download says "expired" only when the signed link's expiry has passed; a 403/404 before that is "unavailable".
 
 ## Conventions
 

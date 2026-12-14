@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,38 +34,55 @@ import (
 // file plus admiral.yaml become ISO or IMG media, without signing in. The
 // compose file is resolved and translated here with admrl-core/compose; the
 // released base media and agent come from the public media index, verified
-// against release keys compiled into the CLI; `shipwright assemble` in a
-// tools container (docker or podman) pulls the images and writes the media.
+// against release keys compiled into the CLI; the assembler embedded in the
+// CLI (admrl-core media/assembler) pulls the images and writes the media,
+// directly on a Linux host with the image tools, else in a tools container
+// (docker or podman) built locally from public Debian packages.
 
 // buildDeps are the seams of the build; tests replace them.
 type buildDeps struct {
-	lookPath func(string) (string, error)
-	runner   func(engine build.Engine, container string) build.Runner
-	// checkRunner runs `board check`'s container; out receives its stdout.
-	checkRunner func(engine build.Engine, container string, out io.Writer) build.Runner
+	// tools decides how the assembler runs (directly or in the local tools
+	// image, built on first use with a note on log).
+	tools  func(ctx context.Context, cacheDir string, p build.Purpose, log io.Writer) (build.Tools, error)
+	runner func(t build.Tools, container string) build.Runner
+	// checkRunner runs `board check`; out receives its stdout.
+	checkRunner func(t build.Tools, container string, out io.Writer) build.Runner
 	auth        func() build.AuthSources
 	cacheDir    func() (string, error)
 	http        *http.Client // index and downloads; nil = default
 	keys        func(apiBase string) map[string]ed25519.PublicKey
 	now         func() time.Time
 	usageEnv    string
-	imageFunc   func() string
 }
 
 var defaultBuildDeps = buildDeps{
-	lookPath: exec.LookPath,
-	runner: func(engine build.Engine, name string) build.Runner {
-		return build.ExecRunner{Kill: build.KillContainer(engine, name)}
+	tools: func(ctx context.Context, cacheDir string, p build.Purpose, log io.Writer) (build.Tools, error) {
+		var verbose io.Writer
+		if debugOn() {
+			verbose = log
+		}
+		return build.PrepareTools(ctx, build.HostToolsEnv(cacheDir, log, verbose), p)
 	},
-	checkRunner: func(engine build.Engine, name string, out io.Writer) build.Runner {
-		return build.ExecRunner{Kill: build.KillContainer(engine, name), Stdout: out}
+	runner: func(t build.Tools, name string) build.Runner {
+		return build.ExecRunner{Kill: killFor(t, name)}
 	},
-	auth:      build.DefaultAuthSources,
-	cacheDir:  build.DefaultCacheDir,
-	keys:      build.KeysFor,
-	now:       time.Now,
-	usageEnv:  "ADMRL_BUILD_USAGE",
-	imageFunc: build.Image,
+	checkRunner: func(t build.Tools, name string, out io.Writer) build.Runner {
+		return build.ExecRunner{Kill: killFor(t, name), Stdout: out}
+	},
+	auth:     build.DefaultAuthSources,
+	cacheDir: build.DefaultCacheDir,
+	keys:     build.KeysFor,
+	now:      time.Now,
+	usageEnv: "ADMRL_BUILD_USAGE",
+}
+
+// killFor stops a tools container by name; a direct run has none (the
+// runner signals the process).
+func killFor(t build.Tools, name string) func() {
+	if t.Engine == nil {
+		return nil
+	}
+	return build.KillContainer(*t.Engine, name)
 }
 
 // buildTestDeps, when set, replaces defaultBuildDeps (tests).
@@ -127,10 +143,12 @@ build (stored in the config directory, never in this folder). 'admrl local trust
 device on your network, and shell, exec, cp, dev, 'state device' and 'local apply' work on it
 by name with no account. Claiming the device ends this.
 
-The image tools run in a container: Docker, or Podman when docker is not installed. The
-base media and agent are downloaded once to your cache directory and checked against
-Admiral's release signatures. Images are pulled inside the container with the credentials
-'docker login' stored for exactly the registries the compose file names.
+On Linux with e2fsprogs, btrfs-progs, mtools, xorriso and fdisk installed the build runs
+directly. Elsewhere it runs in a container (Docker, or Podman when docker is not installed)
+from a tools image admrl builds on first use from public Debian packages. The base media
+and agent are downloaded once to your cache directory and checked against Admiral's
+release signatures. Images are pulled with the credentials 'docker login' stored for
+exactly the registries the compose file names.
 
 Output: admiral-<board>-<compose name>.<format> beside the compose file (mode 0644), or -o
 FILE. Progress goes to stderr, the output path to stdout. Exit codes: 0 ok, 1 error, 2
@@ -483,8 +501,12 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 		return usageErr("--pair-url is only for a non-production --api")
 	}
 
-	// The engine first: nothing is downloaded on a host that cannot build.
-	engine, err := build.FindEngine(d.lookPath)
+	// The tools first: nothing is downloaded on a host that cannot build.
+	cacheDir, err := d.cacheDir()
+	if err != nil {
+		return err
+	}
+	tools, err := d.tools(ctx, cacheDir, build.PurposeAssemble, e.stderr)
 	if err != nil {
 		return err
 	}
@@ -581,10 +603,6 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 	}
 
 	// Download (or reuse) the verified base media and agent.
-	cacheDir, err := d.cacheDir()
-	if err != nil {
-		return err
-	}
 	cache := &build.Cache{Dir: cacheDir, HTTP: d.http}
 	fmt.Fprintf(e.stderr, "%s %s %s, Admiral %s, agent %s\n", st.Bold("Building"), board.ID, format, idx.SystemVersion, idx.AgentVersion)
 	mediaFile, err := cache.Get(ctx, idx.Media.URL, idx.Media.SHA256, idx.Media.Size, e.downloadProgress("base media"))
@@ -641,23 +659,30 @@ func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error 
 		return err
 	}
 
+	// A direct run assembles in a scratch directory beside the cache (a
+	// container works on its tmpfs).
+	scratchW, err := build.NewWorkDir(filepath.Dir(cacheDir), "build-", "scratch", 0o700)
+	if err != nil {
+		return err
+	}
+	defer scratchW.Close()
+
 	name := "admrl-build-" + randHex(6)
-	image := d.imageFunc()
-	argv := append([]string{engine.Path}, build.RunArgs(name, image, inDir, outDir, build.TmpfsSize(idx.Media.Size, len(desired.ImagesOf(in.set))))...)
+	argv := tools.AssembleArgv(name, inDir, outDir, scratchW.Mount, build.TmpfsSize(idx.Media.Size, len(desired.ImagesOf(in.set))))
 	if debugOn() {
 		fmt.Fprintln(e.stderr, st.Dim("debug: "+strings.Join(argv, " ")))
 	}
 	r := &build.Renderer{W: e.stderr, TTY: isTerminal(e.stderr), Dim: st.Dim}
-	code, runErr := d.runner(engine, name).Run(ctx, argv, authJSON, r.Line)
+	code, runErr := d.runner(tools, name).Run(ctx, argv, authJSON, r.Line)
 	r.Finish()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if runErr != nil {
-		return fmt.Errorf("run %s: %w", engine.Name, runErr)
+		return fmt.Errorf("run the build tools: %w", runErr)
 	}
 	if code != 0 {
-		return buildFailure(engine, image, code, r)
+		return buildFailure(tools, code, r)
 	}
 	built := filepath.Join(outDir, spec.Output)
 	if fi, err := os.Stat(built); err != nil || !fi.Mode().IsRegular() {
@@ -785,7 +810,7 @@ func (e *Env) downloadProgress(what string) func(done, total int64) {
 }
 
 // buildFailure explains a non-zero exit of the tools container.
-func buildFailure(engine build.Engine, image string, code int, r *build.Renderer) error {
+func buildFailure(t build.Tools, code int, r *build.Renderer) error {
 	if p := r.Failure(); p != nil {
 		what := map[string]string{
 			"spec": "the build spec was refused", "pull": "an image could not be pulled",
@@ -802,14 +827,14 @@ func buildFailure(engine build.Engine, image string, code int, r *build.Renderer
 	}
 	tail := strings.Join(r.EngineLines(), "; ")
 	switch {
-	case code == 125 || code == 126 || code == 127:
-		msg := fmt.Sprintf("%s could not run the image tools (%s, exit %d)", engine.Name, image, code)
+	case t.Engine != nil && (code == 125 || code == 126 || code == 127):
+		msg := fmt.Sprintf("%s could not run the build tools (%s, exit %d)", t.Engine.Name, t.Image, code)
 		if tail != "" {
 			msg += ": " + tail
 		}
 		return errors.New(msg)
 	}
-	msg := fmt.Sprintf("the image tools exited with status %d", code)
+	msg := fmt.Sprintf("the build tools exited with status %d", code)
 	if tail != "" {
 		msg += ": " + tail
 	}

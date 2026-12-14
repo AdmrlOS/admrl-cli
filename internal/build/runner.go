@@ -7,35 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/qdynamicsco/admrl-core/api/standalone"
 )
-
-// ToolsImage is the shipwright image `admrl build` runs, pinned per CLI
-// release. It must be `ghcr.io/admrlos/shipwright@sha256:<digest>` in a
-// release; ADMRL_BUILD_IMAGE replaces it for development.
-//
-// Currently Shipwright commit 7198b10 (CI run 47285730233, branch staging),
-// the first that reads board artifacts with tagged signature lists; the tag
-// before the digest is only a label.
-const ToolsImage = "ghcr.io/admrlos/shipwright:staging-7198b10@sha256:c560a852d4313a222016039d9aa9f8a000da25091af31d6ca35329da7c681217"
-
-// ImageEnv overrides ToolsImage (development only; not in help).
-const ImageEnv = "ADMRL_BUILD_IMAGE"
-
-// Image returns the tools image to run.
-func Image() string {
-	if v := strings.TrimSpace(os.Getenv(ImageEnv)); v != "" {
-		return v
-	}
-	return ToolsImage
-}
 
 // Engine is the container engine on the host.
 type Engine struct {
@@ -44,7 +23,7 @@ type Engine struct {
 }
 
 // ErrNoEngine: neither docker nor podman is installed.
-var ErrNoEngine = errors.New("admrl build runs its image tools in a container: install Docker (docker) or Podman (podman)")
+var ErrNoEngine = errors.New("admrl runs its build tools in a container here: install Docker (docker) or Podman (podman)")
 
 // FindEngine prefers docker, then podman.
 func FindEngine(lookPath func(string) (string, error)) (Engine, error) {
@@ -74,56 +53,17 @@ func TmpfsSize(baseSize int64, images int) int64 {
 	return max(n, minTmpfs)
 }
 
-// RunArgs is the engine's argument list (after the binary) for one build.
-func RunArgs(name, image, inDir, outDir string, tmpfs int64) []string {
-	return []string{
-		"run", "--rm", "-i",
-		"--name", name,
-		"--cap-drop", "ALL",
-		"--read-only",
-		"--security-opt", "no-new-privileges",
-		"--tmpfs", "/tmp:rw,exec,size=" + strconv.FormatInt(tmpfs/gib, 10) + "g",
-		"-v", inDir + ":/in:ro",
-		"-v", outDir + ":/out",
-		image,
-		"assemble", "--spec", "/in/build.json",
-	}
-}
-
-// CheckArgs is the engine's argument list (after the binary) for `shipwright
-// board-check`: no network, read-only root, an unprivileged user (the
-// validator refuses root) and the one IN directory mounted read-only.
-func CheckArgs(name, image, inDir, sdkSHA, top, base string, modules []string) []string {
-	a := []string{
-		"run", "--rm", "--name", name,
-		"--network", "none",
-		"--cap-drop", "ALL",
-		"--read-only",
-		"--security-opt", "no-new-privileges",
-		"--user", "10001:10001",
-		"--tmpfs", "/tmp:rw,exec,size=1g",
-		"-v", inDir + ":/in:ro",
-		image,
-		"board-check", "--sdk", "/in/sdk.tar.gz", "--sdk-sha", sdkSHA, "--src", "/in/src", "--top", top, "--base", base,
-		"--reference", "/in/ref.dtb",
-	}
-	if len(modules) > 0 {
-		a = append(a, "--extra-modules", strings.Join(modules, " "))
-	}
-	return a
-}
-
-// Runner runs the tools container: argv[0] is the engine binary. stdin is
+// Runner runs the assembler (Tools.AssembleArgv or CheckArgv). stdin is
 // the registry auth JSON; every stderr line goes to line. It returns the
 // process exit status (-1 when it could not be started).
 type Runner interface {
 	Run(ctx context.Context, argv []string, stdin []byte, line func(string)) (int, error)
 }
 
-// ExecRunner runs the engine. On cancellation it removes the container by
-// name (Kill) and then ends the client.
+// ExecRunner runs the command. On cancellation it calls Kill (the
+// container: engine rm -f <name>), or without one sends the process SIGTERM
+// (a direct run: the assembler stops its tools), then waits up to 15 s.
 type ExecRunner struct {
-	// Kill stops the container (engine kill <name>); nil means none.
 	Kill func()
 	// Stdout receives the container's stdout (nil: discarded). `board-check`
 	// prints its JSON report there.
@@ -132,7 +72,7 @@ type ExecRunner struct {
 
 // Run implements Runner.
 func (r ExecRunner) Run(ctx context.Context, argv []string, stdin []byte, line func(string)) (int, error) {
-	// #nosec G204 -- argv[0] is the docker/podman binary from PATH; the rest is RunArgs
+	// #nosec G204 -- argv[0] is the extracted assembler or the docker/podman binary from PATH
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(string(stdin))
 	cmd.Stdout = io.Discard
@@ -163,6 +103,8 @@ func (r ExecRunner) Run(ctx context.Context, argv []string, stdin []byte, line f
 	case <-ctx.Done():
 		if r.Kill != nil {
 			r.Kill()
+		} else {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
 		}
 		select {
 		case err = <-done:

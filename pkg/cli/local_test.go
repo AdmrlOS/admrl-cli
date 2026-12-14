@@ -381,7 +381,7 @@ func TestBoardCheck(t *testing.T) {
 	w.writeFile("extra.dtsi", "&i2c1 { status = \"okay\"; };\n")
 	fake := &checkFake{out: io.Discard}
 	d := buildTestDeps
-	d.checkRunner = func(_ build.Engine, _ string, out io.Writer) build.Runner { fake.out = out; return fake }
+	d.checkRunner = func(_ build.Tools, _ string, out io.Writer) build.Runner { fake.out = out; return fake }
 	fake.report = `{"checks":[{"rule":"V1","status":"pass","message":"syntax"},{"rule":"V4","status":"fail","message":"compatible not in kernel","file":"board.dts","line":3}],"dtb_size_bytes":100,"headroom_bytes":900}`
 	fake.code = 1
 	code, out, errs := w.run("board", "check", "--api", w.api())

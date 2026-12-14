@@ -5,10 +5,22 @@ LDFLAGS := -s -w -X github.com/qdynamicsco/admrl-cli/pkg/version.Version=$(VERSI
 	-X github.com/qdynamicsco/admrl-cli/pkg/version.Commit=$(COMMIT) \
 	-X github.com/qdynamicsco/admrl-cli/pkg/version.Date=$(DATE)
 
-.PHONY: build test vet dist clean
+# admrl embeds the build tools' assembler (cmd/admrl-assemble) for
+# linux/<its own GOARCH>; -tags admrl_assembler compiles the embed in.
+ASSEMBLER := internal/build/assembler/admrl-assemble
+
+.PHONY: build test vet dist clean assembler
+
+# assembler builds $(ASSEMBLER).gz for linux/$(ARCH) (gzip -n: no name or
+# time, so the same source gives the same bytes).
+assembler:
+	@mkdir -p $(dir $(ASSEMBLER))
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -trimpath -ldflags '-s -w' -o $(ASSEMBLER) ./cmd/admrl-assemble
+	gzip -9 -n -f $(ASSEMBLER)
 
 build:
-	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/admrl ./cmd/admrl
+	$(MAKE) assembler ARCH=$$(go env GOARCH)
+	CGO_ENABLED=0 go build -tags admrl_assembler -trimpath -ldflags '$(LDFLAGS)' -o bin/admrl ./cmd/admrl
 
 test:
 	go test -race ./...
@@ -20,9 +32,10 @@ dist:
 	@for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do \
 		os=$${t%/*}; arch=$${t#*/}; ext=; [ $$os = windows ] && ext=.exe; \
 		echo "-> $$os/$$arch"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' \
+		$(MAKE) --no-print-directory assembler ARCH=$$arch || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -tags admrl_assembler -trimpath -ldflags '$(LDFLAGS)' \
 			-o dist/admrl-$$os-$$arch$$ext ./cmd/admrl || exit 1; \
 	done
 
 clean:
-	rm -rf bin dist
+	rm -rf bin dist $(dir $(ASSEMBLER))
