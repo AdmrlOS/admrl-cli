@@ -75,6 +75,7 @@ var composeKeyTable = []ComposeKey{
 	{Key: "ulimits", Action: ComposeNew, Field: "ulimits", Feature: desired.FeatureLimitsUlimits},
 	{Key: "sysctls", Action: ComposeNew, Field: "sysctls", Feature: desired.FeatureLimitsSysctls},
 	{Key: "shm_size", Action: ComposeNew, Field: "shmSize", Feature: desired.FeatureLimitsShm},
+	{Key: "ipc", Action: ComposeNew, Field: "ipc", Feature: desired.FeatureIPCShare, Hint: "shareable and service:<name> share /dev/shm between services; host and container: are refused"},
 	{Key: "logging", Action: ComposeWarn, Hint: "service output is collected by Admiral"},
 	{Key: "deploy", Action: ComposeMap, Field: "resources, restart", Hint: "resources limits (memory, cpus, pids), reservations.memory and restart_policy are kept"},
 	{Key: "mem_limit", Action: ComposeMap, Field: "resources.memory"},
@@ -100,7 +101,7 @@ var composeKeyTable = []ComposeKey{
 // composeRefusedKeys are other service keys whose meaning Admiral cannot
 // keep; silently dropping them would change what runs.
 var composeRefusedKeys = []string{
-	"pid", "ipc", "uts", "userns_mode", "cgroup", "cgroup_parent", "oom_kill_disable", "oom_score_adj",
+	"pid", "uts", "userns_mode", "cgroup", "cgroup_parent", "oom_kill_disable", "oom_score_adj",
 	"mem_swappiness", "memswap_limit", "blkio_config", "device_cgroup_rules", "isolation", "runtime",
 	"storage_opt", "mac_address", "credential_spec", "post_start", "pre_stop", "develop", "provider",
 	"models", "use_api_socket", "attach", "volumes_from", "label_file", "cpu_count", "cpu_percent",

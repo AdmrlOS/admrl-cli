@@ -677,6 +677,9 @@ func (e *composeExporter) service(s *ConfigurationSpec, name string, svc Service
 	if svc.ShmSize != "" {
 		m.add("shm_size", quantityNode(svc.ShmSize))
 	}
+	if svc.IPC != "" {
+		m.add("ipc", strNode(svc.IPC))
+	}
 	if len(svc.Sysctls) > 0 {
 		sc := newMap()
 		for _, k := range sortedKeys(svc.Sysctls) {

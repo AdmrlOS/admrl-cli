@@ -222,6 +222,45 @@ type Service struct {
 	// device onboard): tmpfs /run and /tmp, a delegated cgroup namespace
 	// and SIGRTMIN+3 as the default stop signal. Needs a writable root.
 	Systemd bool `json:"systemd,omitempty" cbor:"40,keyasint,omitempty,omitzero"`
+	// IPC shares one IPC namespace and one /dev/shm between services:
+	// "" is private, IPCShareable marks a service others may join, and
+	// "service:<name>" joins <name>'s. The owner's ShmSizeBytes sizes the
+	// shared /dev/shm; a joiner sets none. Compose: ipc.
+	IPC string `json:"ipc,omitempty" cbor:"41,keyasint,omitempty,omitzero"`
+}
+
+// IPC values (Service.IPC).
+const (
+	IPCShareable     = "shareable"
+	IPCServicePrefix = "service:"
+)
+
+// IPCOwner returns the service whose IPC namespace and /dev/shm svc uses
+// when svc joins one ("service:<name>"), else "".
+func (svc Service) IPCOwner() string {
+	name, ok := strings.CutPrefix(svc.IPC, IPCServicePrefix)
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// IPCGroup returns the owner of the shared IPC group svc belongs to: the
+// owner a joiner names, or svc itself when it is shareable or another
+// service joins it. "" means svc keeps a private IPC namespace.
+func (s ServiceSet) IPCGroup(svc Service) string {
+	if o := svc.IPCOwner(); o != "" {
+		return o
+	}
+	if svc.IPC == IPCShareable {
+		return svc.Name
+	}
+	for _, m := range s.Services {
+		if m.IPCOwner() == svc.Name {
+			return svc.Name
+		}
+	}
+	return ""
 }
 
 // VolumeMount attaches a set-level named volume to a service.

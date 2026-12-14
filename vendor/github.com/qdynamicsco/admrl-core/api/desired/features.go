@@ -27,6 +27,7 @@ const (
 	FeatureLimitsUlimits      = "limits.ulimits"      // Ulimits
 	FeatureLimitsSysctls      = "limits.sysctls"      // Sysctls
 	FeatureLimitsShm          = "limits.shm"          // ShmSizeBytes
+	FeatureIPCShare           = "ipc.share"           // IPC
 	FeatureStop               = "stop"                // StopSignal, StopGraceSeconds
 	FeatureInit               = "init"                // Init
 	FeatureLimitsCPU          = "limits.cpu"          // Resources.MilliCPUs
@@ -51,7 +52,7 @@ var featureNameRe = regexp.MustCompile(FeatureNamePattern)
 func KnownFeatures() []string {
 	return []string{
 		FeatureBootloaderPolicy, FeatureConfigs, FeatureDepsCompleted, FeatureDepsHealthy, FeatureDevices, FeatureEnvelope, FeatureHealth,
-		FeatureInit, FeatureLabels, FeatureLimitsCPU, FeatureLimitsMemLow, FeatureLimitsPids,
+		FeatureInit, FeatureIPCShare, FeatureLabels, FeatureLimitsCPU, FeatureLimitsMemLow, FeatureLimitsPids,
 		FeatureLimitsShm, FeatureLimitsSysctls, FeatureLimitsUlimits, FeatureNetDNS, FeatureNetNames,
 		FeatureProcessArgs, FeatureProcessUser, FeatureRestartMax, FeatureSecurityCaps,
 		FeatureSecurityPrivileged, FeatureSSHSupportKeys, FeatureStop, FeatureSystemd,
@@ -118,6 +119,7 @@ func ServiceFeatures(svc container.Service) []string {
 	add(len(svc.Ulimits) > 0, FeatureLimitsUlimits)
 	add(len(svc.Sysctls) > 0, FeatureLimitsSysctls)
 	add(svc.ShmSizeBytes > 0, FeatureLimitsShm)
+	add(svc.IPC != "", FeatureIPCShare)
 	add(svc.StopSignal != "" || svc.StopGraceSeconds > 0, FeatureStop)
 	add(svc.Init, FeatureInit)
 	if r := svc.Resources; r != nil {

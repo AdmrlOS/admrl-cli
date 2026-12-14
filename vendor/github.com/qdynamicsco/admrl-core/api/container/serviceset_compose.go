@@ -8,6 +8,7 @@ import (
 	"net"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -620,6 +621,9 @@ func (s ServiceSet) validateComposeFields(svc *Service) error {
 	if svc.ShmSizeBytes < 0 {
 		return fmt.Errorf("shmSizeBytes: %d must not be negative", svc.ShmSizeBytes)
 	}
+	if err := s.validateIPC(svc); err != nil {
+		return err
+	}
 	if svc.StopSignal != "" {
 		if n, err := NormalizeSignal(svc.StopSignal); err != nil || n != svc.StopSignal {
 			return fmt.Errorf("stopSignal: %q must be a signal name like %s", svc.StopSignal, DefaultStopSignal)
@@ -645,6 +649,33 @@ func (s ServiceSet) validateComposeFields(svc *Service) error {
 		}
 	}
 	return s.validateConfigMounts(svc)
+}
+
+// validateIPC checks Service.IPC: the grammar, a joined service that
+// exists, is not svc and joins no one itself, and no shmSizeBytes on a
+// joiner (the owner sizes the shared /dev/shm).
+func (s ServiceSet) validateIPC(svc *Service) error {
+	if svc.IPC == "" || svc.IPC == IPCShareable {
+		return nil
+	}
+	owner := svc.IPCOwner()
+	if owner == "" {
+		return fmt.Errorf("ipc: %q must be %q or %q<name>", svc.IPC, IPCShareable, IPCServicePrefix)
+	}
+	if owner == svc.Name {
+		return fmt.Errorf("ipc: %q names the service itself", svc.IPC)
+	}
+	i := slices.IndexFunc(s.Services, func(m Service) bool { return m.Name == owner })
+	if i < 0 {
+		return fmt.Errorf("ipc: unknown service %q", owner)
+	}
+	if s.Services[i].IPCOwner() != "" {
+		return fmt.Errorf("ipc: %q joins %q itself; join %q", owner, s.Services[i].IPC, s.Services[i].IPCOwner())
+	}
+	if svc.ShmSizeBytes != 0 {
+		return fmt.Errorf("shmSizeBytes: set it on %q, which owns the shared /dev/shm", owner)
+	}
+	return nil
 }
 
 func (s ServiceSet) validateConfigMounts(svc *Service) error {

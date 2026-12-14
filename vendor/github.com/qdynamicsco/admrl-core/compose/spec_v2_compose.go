@@ -411,6 +411,7 @@ func (svc Service) wire(name string) (container.Service, error) {
 		}
 		w.ShmSizeBytes = n
 	}
+	w.IPC = svc.IPC
 	if svc.StopGracePeriod != "" {
 		n, err := ParseWholeSeconds(svc.StopGracePeriod)
 		if err != nil {

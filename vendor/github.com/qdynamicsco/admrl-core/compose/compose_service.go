@@ -220,6 +220,16 @@ func (c *composeConv) serviceKey(s *svcConv, k, kp string, v any) {
 		if q, ok := c.quantity(kp, v); ok {
 			svc.ShmSize = q
 		}
+	case "ipc":
+		if str, ok := c.scalar(kp, v); ok {
+			switch {
+			case str == "private":
+			case str == container.IPCShareable || strings.HasPrefix(str, container.IPCServicePrefix):
+				svc.IPC = str
+			default:
+				c.errorf(kp, "ipc %q is not supported: use shareable or service:<name> (the host IPC namespace is never shared)", str)
+			}
+		}
 	case "stop_signal":
 		if str, ok := c.scalar(kp, v); ok {
 			n, err := container.NormalizeSignal(str)

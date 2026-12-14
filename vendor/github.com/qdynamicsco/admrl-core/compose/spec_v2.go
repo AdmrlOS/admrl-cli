@@ -149,6 +149,8 @@ type Service struct {
 	Sysctls map[string]string `bson:"sysctls,omitempty" json:"sysctls,omitempty"`
 	// Size of /dev/shm as a quantity (512Mi).
 	ShmSize string `bson:"shmSize,omitempty" json:"shmSize,omitempty" example:"512Mi"`
+	// Share memory with other services: "shareable" lets others join this service's IPC namespace and /dev/shm, "service:<name>" joins <name>'s (and takes its shmSize). Empty is private. Compose: ipc.
+	IPC string `bson:"ipc,omitempty" json:"ipc,omitempty" example:"service:camera"`
 	// Signal that stops the service (SIGTERM when omitted).
 	StopSignal string `bson:"stopSignal,omitempty" json:"stopSignal,omitempty" example:"SIGTERM"`
 	// Wait before SIGKILL, whole seconds (10s when omitted).
