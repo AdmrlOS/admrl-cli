@@ -636,7 +636,7 @@ retried with backoff up to 5 minutes; a key set history that does not follow
 the local chain, a revoked or expired delegation, or a key, permission or
 journal problem exits 1. Each refused item is logged once per run.
 
-**Journal.** Before an upload, `watch` appends the signed statement to
+**Journal.** Before an upload, `watch`, `approve sign` and a held action signed here append the signed statement to
 `<keys>/journal/<org>/<name>.jsonl` (0600, synced): one JSON line
 `{"v": 1, "at", "class", "statement", "signatures", "delegation_id", "tree_size",
 "expires", "items": [{"id", "device_id", "fleet_id", "subject_class",

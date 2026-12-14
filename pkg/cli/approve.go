@@ -107,7 +107,9 @@ func (e *Env) approveGroup() *cobra.Command {
 		Short: "check items and sign one approval for them",
 		Long: lines("Shows each item as 'show' does, asks once (type yes) and signs one statement per class over",
 			"the items that passed. As a delegate (--delegation, or found by --kid) or as the signer of a",
-			"threshold-1 key set it uploads at once; with a higher threshold it writes a proposal file.",
+			"threshold-1 key set it uploads at once, journaled as 'watch' does: an approval that failed to",
+			"upload is uploaded again by the next run, never signed twice. With a higher threshold it",
+			"writes a proposal file.",
 			"Given a PROPOSAL file it checks every item against bytes it fetches itself and adds this",
 			"machine's signature. --ttl sets the approval's lifetime (default 30m for commands, 7 days",
 			"for config, 30 days for releases; at most 1 hour, 30 days and 1 year). A release is signed",
@@ -1146,7 +1148,7 @@ func (e *Env) approveSign(ctx context.Context, keysFlag string, f *approveSignFl
 			return err
 		}
 	}
-	if _, err := e.signBatches(ctx, a, byClass, ttls, proposals, func(*checkedItem) string { return f.out }, nil); err != nil {
+	if _, err := e.signBatches(ctx, a, byClass, ttls, proposals, func(*checkedItem) string { return f.out }); err != nil {
 		return err
 	}
 	if deferred > 0 {
@@ -1157,12 +1159,25 @@ func (e *Env) approveSign(ctx context.Context, keysFlag string, f *approveSignFl
 
 // signBatches signs the items of each class in statements of at most
 // MaxTreeLeaves leaves. A delegate or a threshold-1 signer uploads each at
-// once (journaled first when j is set); with proposals each is written as an
-// approval proposal to out(first item of the batch), "" for the default
-// name. It returns the proposal files written.
+// once, journaled first: an item this machine signed before and could not
+// upload is uploaded again with that statement, never signed twice. With
+// proposals each is written as an approval proposal to out(first item of
+// the batch), "" for the default name. It returns the proposal files
+// written.
 func (e *Env) signBatches(ctx context.Context, a *approver, byClass map[string][]*checkedItem, ttls map[string]time.Duration,
-	proposals bool, out func(*checkedItem) string, j *journal) ([]string, error) {
+	proposals bool, out func(*checkedItem) string) ([]string, error) {
 	var files []string
+	var j *journal
+	if !proposals {
+		var err error
+		if j, err = openJournal(a.keys, a.ctl, e.now()); err != nil {
+			return nil, fmt.Errorf("the approval journal is not usable (%v): nothing was signed. 'approve watch' may be running on this keys directory", err)
+		}
+		defer j.close()
+		if err := e.uploadJournaled(ctx, a, j, byClass); err != nil {
+			return nil, err
+		}
+	}
 	for _, cl := range sortedKeys(byClass) {
 		all := byClass[cl]
 		for len(all) > 0 {
@@ -1191,10 +1206,8 @@ func (e *Env) signBatches(ctx context.Context, a *approver, byClass map[string][
 				files = append(files, p)
 				continue
 			}
-			if j != nil {
-				if err := j.add(journalOf(a, e.now(), cl, stmt, sigs, refs)); err != nil {
-					return files, err // never sign without a record
-				}
+			if err := j.add(journalOf(a, e.now(), cl, stmt, sigs, refs)); err != nil {
+				return files, err // never sign without a record
 			}
 			if err := e.uploadAndReport(ctx, a, cl, stmt, sigs, refs); err != nil {
 				return files, err

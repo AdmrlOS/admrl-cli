@@ -559,7 +559,7 @@ func (e *Env) boardGroup() *cobra.Command {
 		RunE:        func(cmd *cobra.Command, a []string) error { return e.boardTry(cmd, &f, argOr(a)) },
 	}
 	bind(try, true)
-	f.hf = bindHeld(try)
+	f.hf = e.bindHeld(try)
 	promote := &cobra.Command{
 		Use:         "promote <revision> [--board ID]",
 		Short:       "make a dev revision a normal one",

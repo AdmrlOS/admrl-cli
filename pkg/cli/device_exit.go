@@ -350,7 +350,7 @@ func (e *Env) deviceExitCmd() *cobra.Command {
 	c.Flags().StringVar(&f.secrets, "secrets", "", "also carry the device's secret files to this `DEST` in the restored OS")
 	enum(c, "volumes", "all", "none")
 	enum(c, "output", "yaml", "json")
-	hf = bindHeld(c)
+	hf = e.bindHeld(c)
 	return c
 }
 

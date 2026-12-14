@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,6 +51,8 @@ type ewFixture struct {
 	rescueCertForCustomer bool
 	// replyClose makes the web target answer once and close (an HTTP/1.0 server).
 	replyClose atomic.Bool
+	// webDown: nothing listens on the web target (the device's dial fails).
+	webDown atomic.Bool
 	// rescueLAN sets rescue_lan_available in session open responses.
 	rescueLAN atomic.Bool
 	// roots are the trust file entries the fixture installed.
@@ -374,7 +377,7 @@ func newEWFixtureKey(t *testing.T, devKey *identity.Keypair) *ewFixture {
 		}
 	}()
 	host, err := device.Serve(context.Background(), device.Config{DeviceID: testDevice, Key: devKey, Trust: trust, Signal: device.NATS{Conn: nc}, IncludeLoopback: true, Resolve: func(context.Context, device.ResolveRequest) (device.Binding, error) {
-		return &cliBinding{tcp: echo, udp: udp.LocalAddr().String()}, nil
+		return &cliBinding{tcp: echo, udp: udp.LocalAddr().String(), down: &f.webDown}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -606,6 +609,73 @@ func TestEdgewireForward(t *testing.T) {
 	}
 }
 
+// Nothing listening on the device-side target fails that stream only: the
+// forward listens, reports each failed connection with the target, and
+// forwards once the target is up; it ends only on Ctrl-C.
+func TestEdgewireForwardTargetDown(t *testing.T) {
+	f := newEWFixture(t)
+	f.webDown.Store(true)
+	pl, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := pl.Addr().String()
+	pl.Close()
+
+	errs := &lockedBuf{}
+	e := &Env{stdin: emptyStdin(), stdout: io.Discard, stderr: errs, now: time.Now}
+	if err := e.needStore(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.ctx = ctx
+	done := make(chan error, 1)
+	go func() { done <- e.edgewireCmd(ctx, []string{"forward", "edge-1", "web", addr}) }()
+
+	dial := func() net.Conn {
+		t.Helper()
+		for range 200 {
+			select {
+			case err := <-done:
+				t.Fatalf("forward ended before any local connection: %v\nstderr: %s", err, errs.String())
+			default:
+			}
+			if c, err := net.Dial("tcp", addr); err == nil {
+				return c
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("forward never listened\nstderr: %s", errs.String())
+		return nil
+	}
+	c := dial()
+	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+	if n, err := c.Read(make([]byte, 1)); n != 0 || err == nil {
+		t.Fatalf("a stream to a target with nothing listening carried data: %d %v", n, err)
+	}
+	c.Close()
+	if s := errs.String(); strings.Count(s, "nothing is listening on web on the device") < 2 || !strings.Contains(s, "forwarding anyway") {
+		t.Errorf("want the start and the connection to name the target and that nothing listens; stderr:\n%s", s)
+	}
+
+	f.webDown.Store(false)
+	c = dial()
+	_, _ = c.Write([]byte("proxy"))
+	buf := make([]byte, 5)
+	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "proxy" {
+		t.Fatalf("after the target came up: %q %v\nstderr: %s", buf, err, errs.String())
+	}
+	c.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("forward did not stop")
+	}
+}
+
 func TestParsePriority(t *testing.T) {
 	for in, want := range map[string]edgewire.Priority{
 		"": edgewire.Normal, "normal": edgewire.Normal, "low": edgewire.Low,
@@ -669,7 +739,10 @@ func TestExecOverEdgeWire(t *testing.T) {
 	}
 }
 
-type cliBinding struct{ tcp, udp string }
+type cliBinding struct {
+	tcp, udp string
+	down     *atomic.Bool
+}
 
 func (b *cliBinding) Services() []device.Service {
 	return []device.Service{{Name: "web", Protocol: "tcp"}, {Name: "udp", Protocol: "udp"}}
@@ -677,6 +750,9 @@ func (b *cliBinding) Services() []device.Service {
 func (b *cliBinding) Dial(ctx context.Context, name string) (net.Conn, error) {
 	if name == "udp" {
 		return (&net.Dialer{}).DialContext(ctx, "udp", b.udp)
+	}
+	if b.down != nil && b.down.Load() {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	}
 	return (&net.Dialer{}).DialContext(ctx, "tcp", b.tcp)
 }

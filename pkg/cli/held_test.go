@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,16 @@ func TestHeldEveryCommand(t *testing.T) {
 		hasAll(t, tc.name, out+e, tc.wants...)
 		if strings.Contains(out+e, "Signing as") {
 			t.Errorf("%s: signed without a key", tc.name)
+		}
+		// --json: stdout is the held answer and nothing else; the
+		// command's status lines ("override updated", the rollout
+		// table) go to stderr.
+		code, out, e = cli(t, append(slices.Clone(args), "--json")...)
+		var j heldJSON
+		dec := json.NewDecoder(strings.NewReader(out))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&j); code != exitHeld || err != nil || dec.More() || j.Outcome != "held" {
+			t.Errorf("%s --json: exit %d, decode %v, want stdout only the held JSON\nstdout:\n%s\nstderr:\n%s", tc.name, code, err, out, e)
 		}
 	}
 	if len(af.uploads) != 0 {
@@ -563,4 +574,32 @@ func TestHeldConfigBundle(t *testing.T) {
 	af.mu.Unlock()
 	_, out, _ = a.approve("", "show", next.ID)
 	hasAll(t, "no leaves", out, "approval not verified: the API returns 0 of its 1 leaves and no inclusion path")
+}
+
+// The outline of a device exit says what its operation does to the disk:
+// an abort cancels and erases nothing; arm, confirm and retry warn.
+func TestDecodeExitOutline(t *testing.T) {
+	for op, want := range map[string]string{
+		deviceexit.OpArm:     "ERASES THE DEVICE when it completes",
+		deviceexit.OpConfirm: "ERASES THE DEVICE",
+		deviceexit.OpRetry:   "ERASES THE DEVICE when it completes",
+		deviceexit.OpAbort:   "cancels the pending exit before the write starts, erases nothing",
+		"future-op":          "ERASES THE DEVICE when it completes",
+	} {
+		req := &deviceexit.Request{Op: op}
+		if op == deviceexit.OpArm {
+			req.Image = &deviceexit.Image{URL: "https://example.com/os.img", SHA256: strings.Repeat("a", 64)}
+		}
+		d, err := decodeExit(mustCBOR(t, req))
+		if err != nil || len(d.lines) != 1 {
+			t.Fatalf("%s: %v %q", op, err, d.lines)
+		}
+		line := d.lines[0]
+		if !strings.Contains(line, want) {
+			t.Errorf("%s: %q, want %q", op, line, want)
+		}
+		if op == deviceexit.OpAbort && strings.Contains(line, "ERASES") {
+			t.Errorf("abort warns of an erase: %q", line)
+		}
+	}
 }

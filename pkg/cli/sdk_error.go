@@ -39,3 +39,23 @@ func sdkError(err error) error {
 	}
 	return fmt.Errorf("%s: %w", message, err)
 }
+
+// wireTargetUnreachable is TARGET_UNREACHABLE (EdgeWire spec/wire.md,
+// section 9): the device could not connect the stream to the service's
+// target, so nothing listens there. The SDK keeps the code in Error.Code.
+const wireTargetUnreachable = 5
+
+// targetDown reports whether err is the device refusing one stream because
+// nothing listens on the target; the session itself is up.
+func targetDown(err error) bool {
+	var e *edgewire.Error
+	return errors.As(err, &e) && e.Code == wireTargetUnreachable
+}
+
+// sdkOpenError is sdkError for an open of service.
+func sdkOpenError(err error, service string) error {
+	if targetDown(err) {
+		return fmt.Errorf("nothing is listening on %s on the device (the device could not connect to its target): %w", service, err)
+	}
+	return sdkError(err)
+}

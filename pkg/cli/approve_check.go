@@ -805,7 +805,20 @@ func decodeExit(b []byte) (*decoded, error) {
 	if r.AutoConfirm {
 		line += ", confirms itself"
 	}
-	d.lines = append(d.lines, line+", ERASES THE DEVICE when it completes")
+	// What the operation does to the disk (deviceexit: arm stages the image,
+	// confirm writes it, retry stages it again, abort cancels before the
+	// write). An operation not named here keeps the warning.
+	switch r.Op {
+	case deviceexit.OpAbort:
+		line += ": cancels the pending exit before the write starts, erases nothing; the device returns to AdmiralOS"
+	case deviceexit.OpConfirm:
+		line += ": starts the write of the staged image, ERASES THE DEVICE"
+	case deviceexit.OpRetry:
+		line += ": downloads and verifies the image again; the exit continues and ERASES THE DEVICE when it completes"
+	default:
+		line += ", ERASES THE DEVICE when it completes"
+	}
+	d.lines = append(d.lines, line)
 	return d, nil
 }
 

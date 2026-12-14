@@ -173,26 +173,35 @@ func (e *Env) edgewireOpen(ctx context.Context, mode string, f *edgewireFlags, p
 	if herr := hold.take(); herr != nil && err != nil {
 		return herr
 	}
-	if err != nil {
-		return sdkError(err)
-	}
-	defer remote.Close()
-	if level == slog.LevelDebug || f.publicKeys {
-		writeSDKIdentity(e.stderr, remote.Identity(), f.publicKeys)
+	switch {
+	case err != nil && (mode == "stdio" || !targetDown(err)):
+		return sdkOpenError(err, o.Service)
+	case err != nil:
+		// The session is up; only the device-side target refused this
+		// stream. A forward keeps listening: every local connection opens
+		// its own stream and reports its own failure.
+		fmt.Fprintf(e.stderr, e.name()+": %v; forwarding anyway, each connection reports its failure\n", sdkOpenError(err, o.Service))
+	default:
+		defer remote.Close()
+		if level == slog.LevelDebug || f.publicKeys {
+			writeSDKIdentity(e.stderr, remote.Identity(), f.publicKeys)
+		}
 	}
 	if mode == "stdio" {
 		return sdkError(pipeSDK(ctx, remote, e.stdin, e.stdout))
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	start := time.Now()
-	stop, _ := e.watchStatus(func() { fmt.Fprintf(e.stderr, e.name()+": %s\n", pathStatus(remote.Path(), time.Since(start))) })
-	defer stop()
-	pathDone := make(chan struct{})
-	go func() { defer close(pathDone); e.watchSDKPath(runCtx, remote) }()
-	defer func() { cancel(); <-pathDone }()
-	if remote.MaxMessageSize() > 0 {
-		return e.forwardUDP(runCtx, pos[2], o)
+	if remote != nil {
+		start := time.Now()
+		stop, _ := e.watchStatus(func() { fmt.Fprintf(e.stderr, e.name()+": %s\n", pathStatus(remote.Path(), time.Since(start))) })
+		defer stop()
+		pathDone := make(chan struct{})
+		go func() { defer close(pathDone); e.watchSDKPath(runCtx, remote) }()
+		defer func() { cancel(); <-pathDone }()
+		if remote.MaxMessageSize() > 0 {
+			return e.forwardUDP(runCtx, pos[2], o)
+		}
 	}
 	// Keep eager errors and the bound TCP endpoint display.
 	lns, err := listenLocal(pos[2])
@@ -231,7 +240,7 @@ func (e *Env) edgewireOpen(ctx context.Context, mode string, f *edgewireFlags, p
 						err = herr
 					}
 					if err != nil {
-						fmt.Fprintf(e.stderr, e.name()+": open service: %v\n", sdkError(err))
+						fmt.Fprintf(e.stderr, e.name()+": open service: %v\n", sdkOpenError(err, o.Service))
 						return
 					}
 					defer r.Close()

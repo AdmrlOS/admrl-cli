@@ -1280,3 +1280,36 @@ func FuzzParsePolicy(f *testing.F) {
 		}
 	})
 }
+
+// 'approve sign' journals before it uploads: after a failed upload the next
+// run uploads the same statement again and never signs a second one.
+func TestApproveSignJournalNoDoubleSign(t *testing.T) {
+	af := newApproveFake(t)
+	a := newMachine(t)
+	keySet(t, 1, a)
+	v := af.add("command", "device.control", kindBody, rollbackCBOR(t, device.OperationRollback, "rootfs", "2.3.1"), testDevice)
+	af.mu.Lock()
+	af.putFail = 5
+	af.mu.Unlock()
+	if code, out, e := a.approve("yes\n", "sign", v.ID); code == 0 {
+		t.Fatalf("upload failure succeeded:\n%s\n%s", out, e)
+	}
+	af.mu.Lock()
+	af.putFail = 0
+	af.uploads = nil
+	af.mu.Unlock()
+	code, out, e := a.approve("yes\n", "sign", v.ID)
+	if code != 0 || len(af.uploads) != 1 {
+		t.Fatalf("rerun: %d %d\n%s\n%s", code, len(af.uploads), out, e)
+	}
+	hasAll(t, "rerun", out, "was signed on this machine before: uploading that approval again (not signed twice)")
+	j, err := openJournal(a.keys, testOrg, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.close()
+	en := j.live(v.ID, time.Now())
+	if en == nil || !bytes.Equal(en.Statement, af.uploads[0].Statement) {
+		t.Fatalf("the rerun uploaded a statement that is not the journaled one")
+	}
+}

@@ -409,7 +409,7 @@ func (e *Env) editCmd() *cobra.Command {
 		}
 		df.bind(c.Flags(), flagsDoc)
 		c.Flags().BoolVar(&yes, "yes", false, "apply without the confirmation prompt")
-		hf = bindHeld(c)
+		hf = e.bindHeld(c)
 		return c
 	}
 	for _, n := range docNouns {
@@ -497,7 +497,7 @@ func (e *Env) applyCmd() *cobra.Command {
 		}
 		return pflag.NormalizedName(name)
 	})
-	hf = bindHeld(c)
+	hf = e.bindHeld(c)
 	mustRegister(c, "configuration", e.completeNamesFlag("configurations"))
 	mustRegister(c, "base", enumValues("latest"))
 	return c
@@ -549,7 +549,7 @@ func (e *Env) moveCmd() *cobra.Command {
 			df.bind(c.Flags(), flagsDoc)
 			c.Flags().StringVar(&fleet, "fleet", "", "target fleet `id|name` (required)")
 			mustRegister(c, "fleet", e.completeNamesFlag("fleets"))
-			hf = bindHeld(c)
+			hf = e.bindHeld(c)
 		},
 		func(cmd *cobra.Command, a []string) error { return e.move(cmd.Context(), &df, hf, fleet, a[0]) },
 		e.completeArgs("devices"))
@@ -584,7 +584,7 @@ func (e *Env) overrideCmd() *cobra.Command {
 			_ = c.Flags().MarkHidden("unset")
 			c.Flags().DurationVar(&expires, "expires", 0, "drop the override after this long (e.g. 2h)")
 			c.Flags().BoolVar(&clear, "clear", false, "remove the whole override")
-			hf = bindHeld(c)
+			hf = e.bindHeld(c)
 		},
 		func(cmd *cobra.Command, a []string) error {
 			return e.override(cmd.Context(), &df, hf, sets, unsets, expires, clear, a[0])
@@ -671,7 +671,7 @@ func (e *Env) rollbackCmd2() *cobra.Command {
 			df.bind(c.Flags(), flagsDoc)
 			c.Flags().StringVar(&to, "to", "", "version to land on (default: what the device reports as its rollback target)")
 			c.Flags().BoolVar(&yes, "yes", false, "do not ask for confirmation")
-			hf = bindHeld(c)
+			hf = e.bindHeld(c)
 		},
 		func(cmd *cobra.Command, a []string) error {
 			return e.rollbackCmd(cmd.Context(), &df, hf, to, yes, a[0], a[1])
@@ -741,7 +741,7 @@ func (e *Env) rolloutCmd() *cobra.Command {
 	}
 	sf.bind(status.Flags())
 	enum(status, "output", "yaml", "json")
-	sf.hf = bindHeld(status)
+	sf.hf = e.bindHeld(status)
 
 	action := func(name, short string) *cobra.Command {
 		var af rolloutActionFlags

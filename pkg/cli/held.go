@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,11 +47,16 @@ type heldFlags struct {
 	yesConfig, noSign, json bool
 	keys, out               string
 	wait                    time.Duration
+	// jsonTo is stdout while --json (bound here) sends everything else to
+	// stderr: the only place the held answer's JSON is written.
+	jsonTo io.Writer
 }
 
-// bindHeld registers the held flags on c, after c's own flags: --yes is
-// shared with a command that already has one.
-func bindHeld(c *cobra.Command) *heldFlags {
+// bindHeld registers the held flags on c, after c's own flags and RunE:
+// --yes is shared with a command that already has one. When it adds
+// --json, the command's stdout carries nothing but that JSON: its status
+// lines go to stderr for the whole run, so no command prints one first.
+func (e *Env) bindHeld(c *cobra.Command) *heldFlags {
 	hf := &heldFlags{cmd: c}
 	fs := c.Flags()
 	if fs.Lookup("yes") == nil {
@@ -62,7 +68,18 @@ func bindHeld(c *cobra.Command) *heldFlags {
 	fs.StringVar(&hf.out, "approval-out", "", "when held and more signatures are needed: the proposal `FILE` (default ./approval-<item>.proposal.json)")
 	fs.DurationVar(&hf.wait, "approve-wait", 30*time.Second, "after signing a held action: how long to wait for it to be sent")
 	if fs.Lookup("json") == nil {
-		fs.BoolVar(&hf.json, "json", false, "when held for approval: print the answer as JSON (pending_approval)")
+		fs.BoolVar(&hf.json, "json", false, "when held for approval: print the answer as JSON (pending_approval); all other output goes to stderr")
+		run := c.RunE
+		if run == nil {
+			panic("bindHeld before RunE: " + c.Use)
+		}
+		c.RunE = func(cmd *cobra.Command, args []string) error {
+			if hf.json {
+				hf.jsonTo, e.stdout = e.stdout, e.stderr
+				defer func() { e.stdout = hf.jsonTo }()
+			}
+			return run(cmd, args)
+		}
 	}
 	return hf
 }
@@ -365,7 +382,11 @@ func (e *Env) heldItems(ctx context.Context, c *api.Client, hf *heldFlags, req *
 		if out.PendingApproval == nil {
 			out.PendingApproval = []heldItemJSON{}
 		}
-		if werr := writeJSON(e.stdout, out); werr != nil {
+		w := e.stdout
+		if hf.jsonTo != nil {
+			w = hf.jsonTo
+		}
+		if werr := writeJSON(w, out); werr != nil {
 			return werr
 		}
 		return err
@@ -676,25 +697,12 @@ func (e *Env) heldSign(ctx context.Context, hf *heldFlags, req *heldReq, a *appr
 			return heldWaiting, &exitErr{code: exitHeld, err: err} // still held
 		}
 	}
-	var j *journal
-	if !proposals {
-		var err error
-		if j, err = openJournal(a.keys, a.ctl, e.now()); err != nil {
-			return heldWaiting, fmt.Errorf("the approval journal is not usable (%v): nothing was signed. 'approve watch' may be running on this keys directory", err)
-		}
-		defer j.close()
-		// An item this machine signed before and could not upload is
-		// uploaded again with the same statement, never signed twice.
-		if err := e.uploadJournaled(ctx, a, j, byClass); err != nil {
-			return heldWaiting, err
-		}
-	}
 	files, err := e.signBatches(ctx, a, byClass, ttls, proposals, func(ci *checkedItem) string {
 		if hf.out != "" {
 			return hf.out
 		}
 		return "approval-" + ci.v.ID + ".proposal.json"
-	}, j)
+	})
 	if err != nil {
 		return heldWaiting, err
 	}
