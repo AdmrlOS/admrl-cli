@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -226,6 +227,27 @@ func TestApprovePolicyModule(t *testing.T) {
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A WebAssembly module's peripheral grants are host access: refused without
+// config.allow_host_access, named in the outline, allowed with it.
+func TestApprovePolicyModuleGrantsAreHostAccess(t *testing.T) {
+	sum := strings.Repeat("cd", 32)
+	ci := checkItem(mkView("config", "container", kindBody, mustCBOR(t, &container.ContainerMessage{Configuration: &container.Configuration{
+		Image: "ghcr.io/acme/app@sha256:" + sum,
+		Module: &container.WasmModule{URL: "https://modules.example.com/m.aot", SHA256: sum, Size: 1, AOTTarget: "xtensa",
+			Grants: []string{"gpio:4", "i2c:0"}}}}), testDevice, testFleet), testOrg)
+	if !ci.ok() {
+		t.Fatalf("item: %v %s", ci.problems, ci.refusal)
+	}
+	hasAll(t, "outline", strings.Join(ci.lines, "\n"), "HOST ACCESS peripheral gpio:4", "HOST ACCESS peripheral i2c:0")
+	base := `{"schema":"admiral.approve-policy/v1","fleets":["*"],"max_batch":5,"config":{"subject_classes":["container"],"images":["ghcr.io/acme/","https://modules.example.com/"]%s}}`
+	if got := testPolicy(t, fmt.Sprintf(base, "")).allow(ci, time.Now()); !strings.Contains(got, `"config.allow_host_access": host access peripheral gpio:4, peripheral i2c:0`) {
+		t.Errorf("without allow_host_access: %q", got)
+	}
+	if got := testPolicy(t, fmt.Sprintf(base, `,"allow_host_access":true`)).allow(ci, time.Now()); got != "" {
+		t.Errorf("with allow_host_access: %q", got)
 	}
 }
 
