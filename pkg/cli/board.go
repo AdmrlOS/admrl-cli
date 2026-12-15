@@ -295,6 +295,10 @@ func (e *Env) printBoardDiff(d *localmode.BoardDiff) error {
 	switch d.Outcome {
 	case "committed":
 		fmt.Fprintf(e.stdout, "revision %d: %s\n", d.Revision, st.Green("booted and kept"))
+	case "refused":
+		// The device refused the try before installing anything.
+		fmt.Fprintf(e.stdout, "revision %d: %s (%s)\n", d.Revision, st.Red("refused by the device"), d.Reason)
+		return errSilent{code: 1}
 	default:
 		fmt.Fprintf(e.stdout, "revision %d: %s", d.Revision, st.Red("rolled back"))
 		if d.Reason != "" {
