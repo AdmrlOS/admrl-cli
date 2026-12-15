@@ -22,6 +22,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/qdynamicsco/admrl-cli/internal/localstore"
 	"github.com/qdynamicsco/admrl-core/api/container"
+	"github.com/qdynamicsco/admrl-core/api/deviceexit"
 	"github.com/qdynamicsco/admrl-core/api/localmode"
 	"github.com/qdynamicsco/admrl-core/api/state"
 )
@@ -55,6 +56,8 @@ type localWorld struct {
 	minSeen []byte
 	status  state.DeviceState
 	host    *device.Server
+	// exit answers localmode.OpExit (nil: an agent that predates it).
+	exit func(deviceexit.Request) deviceexit.Reply
 }
 
 func newLocalWorld(t *testing.T) *localWorld { return newLocalWorldAs(t, localTestDev, nil, 0, false) }
@@ -196,6 +199,20 @@ func (w *localWorld) serve(c net.Conn, target string) {
 		w.minSeen = req.Body
 		w.mu.Unlock()
 		ok(nil)
+	case localmode.OpExit:
+		w.mu.Lock()
+		fn := w.exit
+		w.mu.Unlock()
+		if fn == nil { // what an older agent answers
+			_ = writeFrame(c, localmode.Response{Code: "invalid", Error: "unknown op " + req.Op})
+			return
+		}
+		var r deviceexit.Request
+		if err := cbor.Unmarshal(req.Body, &r); err != nil {
+			_ = writeFrame(c, localmode.Response{Code: "invalid", Error: err.Error()})
+			return
+		}
+		ok(fn(r))
 	default:
 		_ = writeFrame(c, localmode.Response{Code: "denied", Error: "not supported here"})
 	}

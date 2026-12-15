@@ -218,6 +218,12 @@ const (
 	OpBoardDiff = "board.diff" // -> BoardDiff of the last try
 	OpRevokeAll = "revoke_all" // MinNBF -> Result
 	OpTrust     = "trust"      // -> Trust (fingerprint, root kid)
+	// OpExit drives device exit (api/deviceexit) over the LAN: the body is a
+	// deviceexit.Request, the answer's body a deviceexit.Reply (both CBOR).
+	// The device sets RequestedBy to the local holder and assigns RequestID
+	// on arm; Reply.Code carries the exit's own refusals. An agent that
+	// predates it answers "unknown op exit" (code invalid).
+	OpExit = "exit"
 )
 
 // Stream applications (App of a stream header).

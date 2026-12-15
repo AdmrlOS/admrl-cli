@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/AdmrlOS/admiral-edgewire-platform/local"
 	"github.com/qdynamicsco/admrl-cli/internal/documents"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
 	"github.com/qdynamicsco/admrl-core/api/deviceexit"
@@ -156,11 +158,20 @@ func (f *exitFlags) mode() (string, error) {
 	if mode == modeStatus && f.yes {
 		return "", usageErr("--yes has no effect with --status")
 	}
-	if mode == modeArm {
+	if mode == modeArm && imageFile(f.image) {
+		// A file a local device fetches from this machine: hashed here.
+		switch {
+		case f.sha256 != "" && !sha256Re.MatchString(f.sha256):
+			return "", usageErr("--sha256 must be 64 hexadecimal characters")
+		case f.size < 0:
+			return "", usageErr("--size must not be negative")
+		}
+		f.sha256 = strings.ToLower(f.sha256)
+	} else if mode == modeArm {
 		// The URL is never echoed: it may carry a signed token.
 		u, err := url.Parse(f.image)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.ContainsAny(f.image, " \t\r\n") {
-			return "", usageErr("--image must be an https URL")
+			return "", usageErr("--image must be an https URL, or a file for a local device")
 		}
 		switch {
 		case f.sha256 == "":
@@ -271,6 +282,11 @@ size, target disk) and follows the exit: staging, then it asks you to type the d
 erase it, then the write. --yes skips that prompt and every other confirmation. The image URL is
 sent to the device in full but only a redacted form (no query string) is ever shown.
 
+A local device (saved with 'admrl local trust') exits over the local network the same way, with no
+account. There --image may also be a file on this machine: the command hashes it (--sha256 is then
+optional) and serves it to that device only, over plain HTTP on this machine's private address, so
+keep the command running until the image is staged.
+
 Ctrl-C stops following and never aborts: the device carries on. Check with --status; --confirm,
 --abort and --retry (after a failed verification) act on an exit already armed. --status exits 0
 (also for a device Admiral no longer has: a finished exit or restore removes it); the other modes
@@ -307,6 +323,7 @@ func (e *Env) deviceExitCmd() *cobra.Command {
 		Long:  deviceExitLong,
 		Example: lines(
 			"  admrl device exit edge-1 --image https://images.example.com/ubuntu.img.xz --sha256 9f86d0...0a08",
+			"  admrl device exit lab-pi --image ./ubuntu.img.xz          (a local device: served from this machine)",
 			"  admrl device exit edge-1 --plan",
 			"  admrl device exit edge-1 --restore --volume shop/db-data=/var/lib/postgresql --volume-mode shop/db-data=replace",
 			"  admrl device exit edge-1 --restore --plan-template > plan.yaml",
@@ -330,8 +347,8 @@ func (e *Env) deviceExitCmd() *cobra.Command {
 		ValidArgsFunction: e.completeArgs("devices"),
 	}
 	df.bind(c.Flags(), flagsDoc)
-	c.Flags().StringVar(&f.image, "image", "", "arm an exit: `URL` of the disk image (https; raw, gzip, zstd or xz)")
-	c.Flags().StringVar(&f.sha256, "sha256", "", "SHA-256 `hex` of the image as served (required with --image)")
+	c.Flags().StringVar(&f.image, "image", "", "arm an exit: `URL` of the disk image (https; raw, gzip, zstd or xz), or a file for a local device")
+	c.Flags().StringVar(&f.sha256, "sha256", "", "SHA-256 `hex` of the image as served (required with an --image URL)")
 	c.Flags().Int64Var(&f.size, "size", 0, "decompressed image size in `bytes`, if known (with --image)")
 	c.Flags().BoolVar(&f.yes, "yes", false, "do not ask: with --image also erase without the typed-name prompt")
 	c.Flags().BoolVar(&f.confirm, "confirm", false, "start the write of a staged image (asks you to type the device name)")
@@ -395,6 +412,12 @@ type exitRun struct {
 	hf         *heldFlags
 	lastSuffix string
 	lastBody   any
+
+	// A saved local device: requests go over the LAN (device_exit_local.go).
+	lt  *localTarget
+	ls  *local.Session
+	lap netip.AddrPort
+	img *imageServer // --image FILE, served by this command
 }
 
 func (e *Env) deviceExit(ctx context.Context, df *docFlags, f *exitFlags, hf *heldFlags, dev string) error {
@@ -408,20 +431,29 @@ func (e *Env) deviceExit(ctx context.Context, df *docFlags, f *exitFlags, hf *he
 			return err
 		}
 	}
-	c, err := e.docClient(df)
-	if err != nil {
-		return err
-	}
-	id, err := resolve(ctx, c, "devices", dev)
-	if err != nil {
-		var nf *notFoundError
-		if mode == modeStatus && errors.As(err, &nf) { // a name no longer registered
-			return (&exitRun{e: e, arg: dev}).notRegistered(f.output)
+	r := &exitRun{e: e, arg: dev, name: dev, tty: e.isTTY(), mode: mode, bucket: -1,
+		in: bufio.NewReader(e.stdin), yesErase: (mode == modeArm || mode == modeRestore) && f.yes, restore: mode == modeRestore}
+	if t := e.localFor(dev); t != nil { // a saved local device: over the LAN, no account
+		r.lt, r.id = t, t.dev.ID
+		defer r.closeLocal()
+	} else {
+		if mode == modeArm && imageFile(f.image) {
+			return usageErr("--image FILE is for a local device (saved with '%s local trust'); for %s host the image and pass its https URL", e.name(), dev)
 		}
-		return err
+		c, err := e.docClient(df)
+		if err != nil {
+			return err
+		}
+		id, err := resolve(ctx, c, "devices", dev)
+		if err != nil {
+			var nf *notFoundError
+			if mode == modeStatus && errors.As(err, &nf) { // a name no longer registered
+				return (&exitRun{e: e, arg: dev}).notRegistered(f.output)
+			}
+			return err
+		}
+		r.c, r.id, r.hf = c, id, hf
 	}
-	r := &exitRun{e: e, c: c, arg: dev, id: id, name: dev, tty: e.isTTY(), mode: mode, bucket: -1,
-		in: bufio.NewReader(e.stdin), yesErase: (mode == modeArm || mode == modeRestore) && f.yes, restore: mode == modeRestore, hf: hf}
 
 	switch mode {
 	case modeRestore, modePlan:
@@ -429,7 +461,17 @@ func (e *Env) deviceExit(ctx context.Context, df *docFlags, f *exitFlags, hf *he
 	case modeStatus:
 		return r.status(ctx, f.output)
 	case modeArm:
-		body := map[string]any{"image_url": f.image, "sha256": f.sha256, "yes": f.yes}
+		image, sum := f.image, f.sha256
+		if imageFile(f.image) {
+			srv, err := r.serveImage(ctx, f.image, f.sha256)
+			if err != nil {
+				return err
+			}
+			defer srv.Close()
+			r.img = srv
+			image, sum = srv.url, srv.sha
+		}
+		body := map[string]any{"image_url": image, "sha256": sum, "yes": f.yes}
 		if f.size > 0 {
 			body["size"] = f.size
 		}
@@ -511,6 +553,12 @@ func (r *exitRun) staleRetry(st *exitState) bool {
 
 // cancelled is the closing line of --abort.
 func (r *exitRun) cancelled() string {
+	if r.lt != nil {
+		if r.abortKnown && r.abortExitMode {
+			return fmt.Sprintf("Exit cancelled: %s is restarting into AdmiralOS.", r.arg)
+		}
+		return fmt.Sprintf("Exit cancelled: %s keeps running AdmiralOS.", r.arg)
+	}
 	switch {
 	case !r.abortKnown:
 		return fmt.Sprintf("Exit cancelled: %s stays in the fleet.", r.arg)
@@ -563,6 +611,9 @@ func (r *exitRun) raw(ctx context.Context, req *api.Request) (*api.Response, err
 
 func (r *exitRun) post(ctx context.Context, suffix string, body any) (*exitState, map[string]any, error) {
 	r.lastSuffix, r.lastBody = suffix, body
+	if r.lt != nil {
+		return r.localCall(ctx, suffix, body, exitRequestTimeout)
+	}
 	b, _ := json.Marshal(body)
 	resp, err := r.raw(ctx, &api.Request{Method: http.MethodPost, Path: r.path(suffix), Body: b, Timeout: exitRequestTimeout})
 	if err != nil {
@@ -572,6 +623,9 @@ func (r *exitRun) post(ctx context.Context, suffix string, body any) (*exitState
 }
 
 func (r *exitRun) get(ctx context.Context) (*exitState, map[string]any, error) {
+	if r.lt != nil {
+		return r.localCall(ctx, "/status", nil, exitRequestTimeout)
+	}
 	resp, err := r.raw(ctx, &api.Request{Method: http.MethodGet, Path: r.path("")})
 	if err != nil {
 		return nil, nil, err
@@ -591,7 +645,7 @@ func (r *exitRun) fail(ctx context.Context, err error, what string, mutating boo
 	if ctx.Err() != nil {
 		return r.detach(mutating)
 	}
-	if r.hf != nil {
+	if r.hf != nil && r.c != nil {
 		if ok, herr := r.e.held(ctx, r.c, r.hf, r.heldReq(what), err); ok {
 			return herr
 		}
@@ -842,7 +896,10 @@ func (r *exitRun) printArmed(st *exitState) {
 // follow prints st, then polls until the exit reaches a state that ends
 // the command. Ctrl-C (context cancel) detaches and never aborts.
 func (r *exitRun) follow(ctx context.Context, st *exitState) error {
-	failures := 0
+	failures, maxFailures := 0, exitPollMaxErrors
+	if r.lt != nil {
+		maxFailures = exitLocalPollMaxErrors
+	}
 	for {
 		if st != nil {
 			done, err := r.step(ctx, st)
@@ -873,9 +930,14 @@ func (r *exitRun) follow(ctx context.Context, st *exitState) error {
 			fmt.Fprintf(r.e.stdout, "%s is no longer registered: Admiral removes a device when its image has been written.\n", r.arg)
 			fmt.Fprintln(r.e.stdout, "The device is restarting into your image.")
 			return nil
+		case r.sawWriting && r.lt != nil && transientPoll(err):
+			// A local device leaves the network when the write ends.
+			r.closeLine()
+			fmt.Fprintf(r.e.stdout, "%s stopped answering after the write: it is restarting into your image.\n", r.arg)
+			return nil
 		case transientPoll(err):
 			failures++
-			if failures > exitPollMaxErrors {
+			if failures > maxFailures {
 				r.closeLine()
 				return r.fail(ctx, err, "exit status of device "+r.arg, false)
 			}
@@ -920,6 +982,11 @@ func (r *exitRun) step(ctx context.Context, st *exitState) (done bool, err error
 		}
 		fmt.Fprintln(r.e.stderr)
 		fmt.Fprintln(r.e.stderr, "Nothing has been written. The exit is waiting for you:")
+		if r.img != nil {
+			fmt.Fprintln(r.e.stderr, "  (this command served the image and stops now, so a retry cannot fetch it)")
+			fmt.Fprintln(r.e.stderr, "  abort, then run the exit again:  admrl device exit "+d+" --abort")
+			return true, errSilent{code: exitError}
+		}
 		fmt.Fprintln(r.e.stderr, "  retry:  admrl device exit "+d+" --retry")
 		fmt.Fprintln(r.e.stderr, "  abort:  admrl device exit "+d+" --abort")
 		return true, errSilent{code: exitError}
@@ -954,7 +1021,11 @@ func (r *exitRun) step(ctx context.Context, st *exitState) (done bool, err error
 		if st.TargetDisk != "" {
 			fmt.Fprintf(r.e.stdout, " on %s", st.TargetDisk)
 		}
-		fmt.Fprintln(r.e.stdout, " and is restarting into it. Admiral removes the device from your organisation.")
+		if r.lt != nil {
+			fmt.Fprintln(r.e.stdout, " and is restarting into it.")
+		} else {
+			fmt.Fprintln(r.e.stdout, " and is restarting into it. Admiral removes the device from your organisation.")
+		}
 		return true, nil
 	case exitStaged:
 		r.note(st)
@@ -1030,6 +1101,9 @@ func (r *exitRun) askName(ctx context.Context, st *exitState) (bool, error) {
 func (r *exitRun) deviceName(ctx context.Context) string {
 	if !uuidRe.MatchString(r.arg) {
 		return r.arg
+	}
+	if r.lt != nil {
+		return r.lt.dev.Name
 	}
 	if doc, _, err := fetchDoc(ctx, r.c, "devices", r.id); err == nil && doc.Meta().Name != "" {
 		return doc.Meta().Name
@@ -1186,6 +1260,13 @@ func (r *exitRun) detach(mutating bool) error {
 	fmt.Fprintln(w, "Detached. The device continues; Ctrl-C never aborts an exit.")
 	if mutating {
 		fmt.Fprintln(w, "The request may already have reached the device.")
+	}
+	if r.img != nil {
+		switch r.last {
+		case exitStaged, exitWriting, exitWritten:
+		default:
+			fmt.Fprintln(w, "This command was serving the image, so the device cannot finish downloading it: abort, then run the exit again.")
+		}
 	}
 	d := shq(r.arg)
 	fmt.Fprintln(w, "  check progress:  admrl device exit "+d+" --status")
