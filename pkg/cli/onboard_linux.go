@@ -71,7 +71,7 @@ func (e *Env) onboard(ctx context.Context, f *onboardFlags) error {
 	if err := f.validate(); err != nil {
 		return err
 	}
-	c, err := api.New(e.onboardAPI(f), version.UserAgent())
+	c, err := api.New(e.apiFor(f.apiURL), version.UserAgent())
 	if err != nil {
 		return usageErr("%v", err)
 	}

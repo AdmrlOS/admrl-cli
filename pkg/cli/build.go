@@ -204,20 +204,9 @@ func (e *Env) buildBoardsCmd(parent *buildFlags) *cobra.Command {
 	}
 }
 
-// buildAPI is the API base: --api, ADMRL_API_URL, ADMRL_API, Config.APIURL,
-// production.
-func (e *Env) buildAPI(f *buildFlags) string {
-	for _, v := range []string{f.apiURL, os.Getenv("ADMRL_API_URL"), os.Getenv("ADMRL_API"), e.cfg.APIURL} {
-		if v = strings.TrimSpace(v); v != "" {
-			return strings.TrimRight(v, "/")
-		}
-	}
-	return api.DefaultBaseURL
-}
-
 // publicClient is an API client for the public routes (no token).
 func (e *Env) publicClient(f *buildFlags, d buildDeps) (*api.Client, error) {
-	c, err := api.New(e.buildAPI(f), version.UserAgent())
+	c, err := api.New(e.apiFor(f.apiURL), version.UserAgent())
 	if err != nil {
 		return nil, usageErr("%v", err)
 	}
@@ -485,7 +474,7 @@ func relToWDMust(p string) string {
 func (e *Env) buildMedia(ctx context.Context, f *buildFlags, in *buildIn) error {
 	d := currentBuildDeps()
 	st := ui.For(e.stderr, e.color)
-	base := e.buildAPI(f)
+	base := e.apiFor(f.apiURL)
 	c, err := e.publicClient(f, d)
 	if err != nil {
 		return err

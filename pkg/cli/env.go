@@ -58,20 +58,31 @@ func (e *Env) needStore() error {
 	return nil
 }
 
-// apiURL picks the API: flag, $ADMRL_API, the saved login, Config.APIURL,
-// then production.
+// apiURL picks the API every command talks to: flag, $ADMRL_API_URL,
+// $ADMRL_API, the saved login, Config.APIURL, then production. One order for
+// every command, so a login to one API never mixes with another API's media,
+// release keys or boards.
 func (e *Env) apiURL(flagVal string, saved *credentials.Credentials) string {
-	switch {
-	case flagVal != "":
-		return flagVal
-	case os.Getenv("ADMRL_API") != "":
-		return os.Getenv("ADMRL_API")
-	case saved != nil && saved.API != "":
-		return saved.API
-	case e.cfg.APIURL != "":
-		return e.cfg.APIURL
+	vals := []string{flagVal, os.Getenv("ADMRL_API_URL"), os.Getenv("ADMRL_API")}
+	if saved != nil {
+		vals = append(vals, saved.API)
+	}
+	for _, v := range append(vals, e.cfg.APIURL) {
+		if v = strings.TrimSpace(v); v != "" {
+			return strings.TrimRight(v, "/")
+		}
 	}
 	return api.DefaultBaseURL
+}
+
+// apiFor is apiURL with the saved login read from the store, for commands
+// that never sign in (build, board check, onboard).
+func (e *Env) apiFor(flagVal string) string {
+	var saved *credentials.Credentials
+	if e.needStore() == nil {
+		saved, _ = e.store.Load()
+	}
+	return e.apiURL(flagVal, saved)
 }
 
 func (e *Env) login(ctx context.Context, apiFlag, orgFlag string, noBrowser bool) error {

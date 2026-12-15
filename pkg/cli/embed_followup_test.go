@@ -15,34 +15,40 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// build, board and onboard pick --api, $ADMRL_API_URL, $ADMRL_API, then the
-// embedding program's Config.APIURL, then production. With the default
-// Config every level resolves exactly as before Config.APIURL was read.
-func TestBuildAndOnboardAPIPrecedence(t *testing.T) {
-	const flag, apiURL, admrlAPI, cfgAPI = "https://flag.example", "https://url.example", "https://env.example", "https://cfg.example"
+// Every command picks --api, $ADMRL_API_URL, $ADMRL_API, the saved login, the
+// embedding program's Config.APIURL, then production. Build, board check and
+// onboard once skipped the saved login: a staff member signed in to staging
+// checked and built against production media and keys while board try used
+// staging.
+func TestAPIPrecedence(t *testing.T) {
+	const flag, apiURL, admrlAPI, savedAPI, cfgAPI = "https://flag.example", "https://url.example", "https://env.example", "https://saved.example", "https://cfg.example"
 	for _, tc := range []struct {
-		name                   string
-		flag, envURL, envAPI   string
-		cfg                    string
-		wantBuild, wantOnboard string
+		name                 string
+		flag, envURL, envAPI string
+		saved, cfg           string
+		want                 string
 	}{
-		{"flag wins", flag + "/", apiURL, admrlAPI, cfgAPI, flag, flag + "/"},
-		{"ADMRL_API_URL", "", apiURL, admrlAPI, cfgAPI, apiURL, apiURL},
-		{"ADMRL_API", "", "", admrlAPI, cfgAPI, admrlAPI, admrlAPI},
-		{"Config.APIURL", "", "", "", cfgAPI, cfgAPI, cfgAPI},
-		{"default config: flag", flag, apiURL, admrlAPI, "", flag, flag},
-		{"default config: ADMRL_API_URL", "", apiURL, admrlAPI, "", apiURL, apiURL},
-		{"default config: ADMRL_API", "", "", admrlAPI, "", admrlAPI, admrlAPI},
-		{"default config: production", "", "", "", "", api.DefaultBaseURL, api.DefaultBaseURL},
+		{"flag wins", flag + "/", apiURL, admrlAPI, savedAPI, cfgAPI, flag},
+		{"ADMRL_API_URL", "", apiURL, admrlAPI, savedAPI, cfgAPI, apiURL},
+		{"ADMRL_API", "", "", admrlAPI, savedAPI, cfgAPI, admrlAPI},
+		{"saved login", "", "", "", savedAPI, cfgAPI, savedAPI},
+		{"Config.APIURL", "", "", "", "", cfgAPI, cfgAPI},
+		{"production", "", "", "", "", "", api.DefaultBaseURL},
 	} {
+		dir := t.TempDir()
+		t.Setenv("ADMRL_CONFIG_DIR", dir)
 		t.Setenv("ADMRL_API_URL", tc.envURL)
 		t.Setenv("ADMRL_API", tc.envAPI)
-		e := &Env{cfg: Config{APIURL: tc.cfg}}
-		if got := e.buildAPI(&buildFlags{apiURL: tc.flag}); got != tc.wantBuild {
-			t.Errorf("%s: build %q, want %q", tc.name, got, tc.wantBuild)
+		if tc.saved != "" {
+			writeCreds(t, dir, tc.saved, "admrl_cli_x", time.Now().Add(time.Hour))
 		}
-		if got := e.onboardAPI(&onboardFlags{apiURL: tc.flag}); got != tc.wantOnboard {
-			t.Errorf("%s: onboard %q, want %q", tc.name, got, tc.wantOnboard)
+		e := &Env{cfg: Config{APIURL: tc.cfg}}
+		if got := e.apiFor(tc.flag); got != tc.want {
+			t.Errorf("%s: build, board and onboard use %q, want %q", tc.name, got, tc.want)
+		}
+		saved, _ := e.store.Load()
+		if got := e.apiURL(tc.flag, saved); got != tc.want {
+			t.Errorf("%s: signed-in commands use %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

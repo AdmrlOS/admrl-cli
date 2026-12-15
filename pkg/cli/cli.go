@@ -27,9 +27,8 @@ type Config struct {
 	// ConfigDir is where the login is stored when $ADMRL_CONFIG_DIR is
 	// unset. Empty means <user config dir>/admrl.
 	ConfigDir string
-	// APIURL is the API used when neither --api, $ADMRL_API nor the saved
-	// login names one (build, board and onboard: --api, $ADMRL_API_URL,
-	// $ADMRL_API). Empty means api.DefaultBaseURL.
+	// APIURL is the API used when neither --api, $ADMRL_API_URL, $ADMRL_API
+	// nor the saved login names one. Empty means api.DefaultBaseURL.
 	APIURL string
 	// EdgeWireTrust, if set, replaces the embedded EdgeWire issuer keys
 	// (a trust file: roots and legacy issuer entries) for the whole process;
@@ -132,7 +131,7 @@ func (e *Env) Store() (*credentials.Store, error) {
 }
 
 // AuthClient returns an API client carrying the stored login for apiFlag
-// ("" means $ADMRL_API, the saved login, Config.APIURL, then production).
+// ("" means $ADMRL_API_URL, $ADMRL_API, the saved login, Config.APIURL, then production).
 // When the login is missing, expired or for another API it starts the
 // portal sign-in on stderr (never reading stdin or writing stdout) and
 // carries on, unless noLogin, $ADMRL_NO_AUTO_LOGIN or no terminal forbid it;

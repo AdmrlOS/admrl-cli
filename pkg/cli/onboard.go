@@ -171,14 +171,3 @@ func (f *onboardFlags) validate() error {
 	}
 	return nil
 }
-
-// onboardAPI is the API base: --api, ADMRL_API_URL (the install script
-// sets it), ADMRL_API, Config.APIURL, then production.
-func (e *Env) onboardAPI(f *onboardFlags) string {
-	for _, v := range []string{f.apiURL, os.Getenv("ADMRL_API_URL"), os.Getenv("ADMRL_API"), e.cfg.APIURL} {
-		if v = strings.TrimSpace(v); v != "" {
-			return v
-		}
-	}
-	return api.DefaultBaseURL
-}
