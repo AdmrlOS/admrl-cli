@@ -60,7 +60,6 @@ func raw(name string, typ byte, b []byte) vcase {
 }
 
 var (
-	t0 = time.Date(2026, 10, 22, 3, 4, 5, 0, time.UTC)
 	t1 = time.Date(2026, 10, 22, 7, 4, 5, 500000000, time.UTC)
 )
 
