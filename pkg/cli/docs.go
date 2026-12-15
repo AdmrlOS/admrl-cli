@@ -566,8 +566,6 @@ func dashed(row []string) []string {
 	return row
 }
 
-func dashes(row []string) string { return strings.Join(dashed(row), "\t") }
-
 // ---- render / put ----
 
 func render(ctx context.Context, c *api.Client, plural, id string, doc *documents.Document) (*documents.RenderResult, error) {

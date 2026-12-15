@@ -46,10 +46,8 @@ func (e *Env) boardIndex(ctx context.Context, f *buildFlags, d buildDeps, c *api
 
 type boardFlags struct {
 	file, board string
-	devices     stringList
 	buildFlags  // --api
 	df          docFlags
-	trustNew    bool
 	hf          *heldFlags // board try in the cloud
 }
 
