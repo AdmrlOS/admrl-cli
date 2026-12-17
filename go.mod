@@ -1,6 +1,6 @@
 module github.com/qdynamicsco/admrl-cli
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/AdmrlOS/admiral-edgewire-platform v0.0.0-20261204143144-ebec4669e0df
