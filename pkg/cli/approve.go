@@ -64,7 +64,7 @@ func (e *Env) approveGroup() *cobra.Command {
 
 	var lf approveListFlags
 	list := &cobra.Command{
-		Use:   "list [--name NAME] [--class config|command|release] [--device D] [--fleet F] [--state S] [--json]",
+		Use:   "list [--name NAME] [--class " + strings.Join(approveClasses, "|") + "] [--device D] [--fleet F] [--state S] [--json]",
 		Short: "list the items waiting for approval",
 		Long: lines("Lists the items of the key set (default state pending), newest first, as the API reports",
 			"them. Use 'show' to see what an item does: it checks the item's bytes."),
@@ -74,7 +74,7 @@ func (e *Env) approveGroup() *cobra.Command {
 	}
 	lf.df.bind(list.Flags(), flagsDoc)
 	nameFlag(list, &lf.name)
-	list.Flags().StringVar(&lf.class, "class", "", "config, command, release, trust or session")
+	list.Flags().StringVar(&lf.class, "class", "", orList(approveClasses))
 	list.Flags().StringVar(&lf.device, "device", "", "device `name or id`")
 	list.Flags().StringVar(&lf.fleet, "fleet", "", "fleet `name or id`")
 	list.Flags().StringVar(&lf.state, "state", "pending", "pending, approved, sent, failed, expired, superseded or withdrawn")
@@ -126,7 +126,7 @@ func (e *Env) approveGroup() *cobra.Command {
 	gf.df.bind(sign.Flags(), flagsDoc)
 	nameFlag(sign, &gf.name)
 	sign.Flags().BoolVar(&gf.all, "all", false, "every pending item that matches --class, --device and --fleet")
-	sign.Flags().StringVar(&gf.class, "class", "", "with --all: config, command, release, trust or session")
+	sign.Flags().StringVar(&gf.class, "class", "", "with --all: "+orList(approveClasses))
 	sign.Flags().StringVar(&gf.device, "device", "", "with --all: device `name or id`")
 	sign.Flags().StringVar(&gf.fleet, "fleet", "", "with --all: fleet `name or id`")
 	sign.Flags().StringVar(&gf.kid, "kid", "", "signer key to sign with (default: the only one here)")
@@ -207,6 +207,14 @@ func (e *Env) approveGroup() *cobra.Command {
 }
 
 var approveClasses = []string{core.ClassConfig, core.ClassCommand, core.ClassRelease, core.ClassTrust, core.ClassSession}
+
+// orList writes "a, b or c": the one rendering of approveClasses in usage, help and errors.
+func orList(v []string) string {
+	if len(v) < 2 {
+		return strings.Join(v, "")
+	}
+	return strings.Join(v[:len(v)-1], ", ") + " or " + v[len(v)-1]
+}
 
 var itemStates = []string{"pending", "approved", "sent", "failed", "expired", "superseded", "withdrawn"}
 
@@ -640,7 +648,7 @@ func refOf(ci *checkedItem) leafRef {
 
 func (e *Env) approveList(ctx context.Context, keysFlag string, f *approveListFlags) error {
 	if f.class != "" && !slices.Contains(approveClasses, f.class) {
-		return usageErr("--class %q: use config, command, release, trust or session", f.class)
+		return usageErr("--class %q: use %s", f.class, orList(approveClasses))
 	}
 	if !slices.Contains(itemStates, f.state) {
 		return usageErr("--state %q: use %s", f.state, strings.Join(itemStates, ", "))

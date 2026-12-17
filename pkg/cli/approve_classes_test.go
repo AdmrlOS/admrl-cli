@@ -13,6 +13,7 @@ import (
 	"github.com/AdmrlOS/admiral-edgewire-platform/issuer"
 	"github.com/AdmrlOS/admiral-edgewire-platform/rescue"
 	core "github.com/qdynamicsco/admrl-core/api/orgcontrol"
+	"github.com/spf13/cobra"
 )
 
 // trustReply is an onboard or renew reply: trust material plus keys the
@@ -329,4 +330,22 @@ func TestApproveWatchTrustSession(t *testing.T) {
 	_, out, _ = a.approve("", "watch", "--policy", pol, "--interval", "1ms")
 	hasAll(t, "watch again", out, again.ID+" "+testDevice+" trust/onboard signed, approval")
 	checkNoSeeds(t, af.d, []machine{a}, []string{journalPath(a.keys, testOrg), trustBaselinePath(a.keys, testOrg, testDevice)})
+}
+
+// The list usage line once named three classes while the flag took five.
+func TestApproveListUsageNamesEveryClass(t *testing.T) {
+	var list *cobra.Command
+	for _, c := range (&Env{}).approveGroup().Commands() {
+		if c.Name() == "list" {
+			list = c
+		}
+	}
+	if list == nil {
+		t.Fatal("no approve list command")
+	}
+	for _, cl := range approveClasses {
+		if !strings.Contains(list.Use, cl) || !strings.Contains(list.Flag("class").Usage, cl) {
+			t.Errorf("class %q missing from usage %q or flag help %q", cl, list.Use, list.Flag("class").Usage)
+		}
+	}
 }
