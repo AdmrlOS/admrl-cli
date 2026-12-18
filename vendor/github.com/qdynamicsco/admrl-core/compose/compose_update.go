@@ -98,6 +98,10 @@ func ApplyComposeCarryOver(res *ComposeResult, base *ConfigurationSpec, baseVers
 			svc.Systemd = true
 			carry(p + "systemd")
 		}
+		if bs.Wifi != "" && svc.Wifi == "" {
+			svc.Wifi = bs.Wifi
+			carry(p + "wifi")
+		}
 		if bs.EffectiveProcessDefaults() != svc.EffectiveProcessDefaults() {
 			svc.ProcessDefaults = bs.EffectiveProcessDefaults()
 			carry(p + "processDefaults")

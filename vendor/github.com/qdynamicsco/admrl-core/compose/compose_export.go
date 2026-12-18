@@ -778,6 +778,9 @@ func (e *composeExporter) service(s *ConfigurationSpec, name string, svc Service
 	if svc.Systemd {
 		x.add("systemd", boolNode(true))
 	}
+	if svc.Wifi != "" {
+		x.add("wifi", strNode(svc.Wifi))
+	}
 	if svc.ProcessDefaults == container.ProcessDefaultsRoot {
 		x.add("processDefaults", strNode(container.ProcessDefaultsRoot))
 	}

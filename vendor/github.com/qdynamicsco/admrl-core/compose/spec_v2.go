@@ -161,6 +161,8 @@ type Service struct {
 	Configs []ServiceConfig `bson:"configs,omitempty" json:"configs,omitempty"`
 	// Run the image's systemd as PID 1 (a captured OS from device onboard): tmpfs /run and /tmp, a delegated cgroup and SIGRTMIN+3 as the default stop signal. Needs a writable root. Compose: x-admrl.systemd.
 	Systemd bool `bson:"systemd,omitempty" json:"systemd,omitempty"`
+	// Let the workload scan and manage the device's Wi-Fi through the agent's socket: read (scan, status, saved networks) or config (also join and forget). Needs the fleet host-access policy to allow it. Compose: x-admrl.wifi.
+	Wifi string `bson:"wifi,omitempty" json:"wifi,omitempty" enums:"read,config" example:"read"`
 }
 
 // ServicePort publishes a container port of one service.

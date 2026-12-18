@@ -119,7 +119,7 @@ func ValidateServiceName(name string) error {
 type ServiceSet struct {
 	ConfigurationName string    `json:"configurationName,omitempty" cbor:"1,keyasint,omitempty,omitzero"`
 	Version           int       `json:"version,omitempty" cbor:"2,keyasint,omitempty,omitzero"`
-	UpdatedAt         time.Time `json:"updatedAt,omitempty" cbor:"3,keyasint,omitempty,omitzero"`
+	UpdatedAt         time.Time `json:"updatedAt,omitzero" cbor:"3,keyasint,omitempty,omitzero"`
 	DesiredState      string    `json:"desiredState,omitempty" cbor:"4,keyasint,omitempty,omitzero"` // "RUNNING" (default) or "STOPPED"
 	// StageOnly pre-pulls every image and prepares resources without
 	// activating, as Configuration.StageOnly.
@@ -227,7 +227,21 @@ type Service struct {
 	// "service:<name>" joins <name>'s. The owner's ShmSizeBytes sizes the
 	// shared /dev/shm; a joiner sets none. Compose: ipc.
 	IPC string `json:"ipc,omitempty" cbor:"41,keyasint,omitempty,omitzero"`
+	// Wifi lets the service see and manage the device's Wi-Fi through the
+	// agent's workload socket: "" none, WifiRead (scan, status, saved
+	// networks) or WifiConfig (also join and forget). Gated by the fleet
+	// security policy (HostAccessWifi). Compose: x-admrl.wifi.
+	Wifi string `json:"wifi,omitempty" cbor:"42,keyasint,omitempty,omitzero"`
 }
+
+// Wifi access levels (Service.Wifi). WifiConfig includes WifiRead.
+const (
+	WifiRead   = "read"
+	WifiConfig = "config"
+)
+
+// ValidWifi reports whether w is a Service.Wifi value ("" included).
+func ValidWifi(w string) bool { return w == "" || w == WifiRead || w == WifiConfig }
 
 // IPC values (Service.IPC).
 const (
@@ -310,7 +324,7 @@ type SetNetwork struct {
 type ServiceStatus struct {
 	Name        string               `json:"name" cbor:"1,keyasint,omitempty,omitzero"`
 	State       string               `json:"state,omitempty" cbor:"2,keyasint,omitempty,omitzero"` // same words as ContainerStatus.State
-	StartedAt   time.Time            `json:"startedAt,omitempty" cbor:"3,keyasint,omitempty,omitzero"`
+	StartedAt   time.Time            `json:"startedAt,omitzero" cbor:"3,keyasint,omitempty,omitzero"`
 	Error       string               `json:"error,omitempty" cbor:"4,keyasint,omitempty,omitzero"`
 	Image       string               `json:"image,omitempty" cbor:"5,keyasint,omitempty,omitzero"`
 	ImageDigest string               `json:"imageDigest,omitempty" cbor:"6,keyasint,omitempty,omitzero"`
@@ -324,7 +338,7 @@ type ServiceStatus struct {
 type ServiceHealth struct {
 	Status        string    `json:"status,omitempty" cbor:"1,keyasint,omitempty,omitzero"` // HealthStarting, HealthHealthy or HealthUnhealthy
 	FailingStreak int       `json:"failingStreak,omitempty" cbor:"2,keyasint,omitempty,omitzero"`
-	CheckedAt     time.Time `json:"checkedAt,omitempty" cbor:"3,keyasint,omitempty,omitzero"`
+	CheckedAt     time.Time `json:"checkedAt,omitzero" cbor:"3,keyasint,omitempty,omitzero"`
 	// Last is the output of the latest probe, capped at MaxHealthOutputBytes.
 	Last string `json:"last,omitempty" cbor:"4,keyasint,omitempty,omitzero"`
 }
@@ -498,6 +512,9 @@ func (s ServiceSet) validateService(svc *Service, byName map[string]*Service) er
 	case "", RestartAlways, RestartOnFailure, RestartNo:
 	default:
 		return fmt.Errorf("restart: unknown value %q (always, on-failure or no)", svc.Restart)
+	}
+	if !ValidWifi(svc.Wifi) {
+		return fmt.Errorf("wifi: %q is not supported (read or config)", svc.Wifi)
 	}
 	if svc.Systemd && svc.ReadOnlyRoot {
 		return errors.New("systemd: needs a writable root (readOnlyRoot is set)")

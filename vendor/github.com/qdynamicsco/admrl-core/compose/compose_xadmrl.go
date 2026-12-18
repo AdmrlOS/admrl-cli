@@ -42,6 +42,7 @@ type composeServiceXAdmrl struct {
 	TTY                  bool                `json:"tty,omitempty"`
 	EphemeralRoot        bool                `json:"ephemeralRoot,omitempty"`
 	Systemd              bool                `json:"systemd,omitempty"`
+	Wifi                 string              `json:"wifi,omitempty"`
 	ProcessDefaults      string              `json:"processDefaults,omitempty"`
 	OnUnhealthy          string              `json:"onUnhealthy,omitempty"`
 	MountOptions         map[string][]string `json:"mountOptions,omitempty"`

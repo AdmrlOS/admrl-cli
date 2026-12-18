@@ -335,6 +335,7 @@ func (svc Service) wire(name string) (container.Service, error) {
 		StopSignal:         svc.StopSignal,
 		Init:               svc.Init,
 		Systemd:            svc.Systemd,
+		Wifi:               svc.Wifi,
 	}
 	f := "spec.services." + name
 	for _, m := range svc.Mounts {

@@ -119,6 +119,8 @@ const (
 	// (WasmModule.Grants, Detail the grant as written); only
 	// Configuration.HostAccess reports it.
 	HostAccessPeripheral = "peripheral"
+	// HostAccessWifi is Service.Wifi (Detail WifiRead or WifiConfig).
+	HostAccessWifi = "wifi"
 )
 
 // ExtraHost is one extra hosts-file entry (compose extra_hosts).
@@ -772,7 +774,7 @@ func namespaceUses(o *Options) []HostAccessUse {
 }
 
 // HostAccess returns the uses of one service, in field order: privileged,
-// dangerous capabilities (sorted), devices, then legacy device mounts.
+// dangerous capabilities (sorted), devices, wifi, then legacy device mounts.
 func (svc Service) HostAccess() []HostAccessUse {
 	var out []HostAccessUse
 	if svc.Privileged {
@@ -790,6 +792,9 @@ func (svc Service) HostAccess() []HostAccessUse {
 	}
 	for _, d := range svc.Devices {
 		out = append(out, HostAccessUse{Service: svc.Name, Kind: HostAccessDevice, Detail: d.Source})
+	}
+	if svc.Wifi != "" {
+		out = append(out, HostAccessUse{Service: svc.Name, Kind: HostAccessWifi, Detail: svc.Wifi})
 	}
 	return append(out, deviceMountUses(svc.Name, svc.Mounts)...)
 }

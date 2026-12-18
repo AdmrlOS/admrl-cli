@@ -293,6 +293,11 @@ func (c *composeConv) applyServiceX(s *svcConv) {
 	svc.TTY = x.TTY
 	svc.EphemeralRoot = x.EphemeralRoot
 	svc.Systemd = x.Systemd
+	if !container.ValidWifi(x.Wifi) {
+		c.errorf(xp+".wifi", "must be %q or %q", container.WifiRead, container.WifiConfig)
+	} else {
+		svc.Wifi = x.Wifi
+	}
 	if svc.Systemd && svc.ReadOnlyRoot {
 		c.errorf(xp+".systemd", "systemd needs a writable root (remove read_only)")
 	}
