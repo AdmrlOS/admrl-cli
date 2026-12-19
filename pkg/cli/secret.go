@@ -1007,7 +1007,7 @@ func secretAPIError(err error, what string) error {
 	}
 	switch ae.Status {
 	case http.StatusPaymentRequired:
-		return fmt.Errorf("%s: customer-held control is not enabled for this organisation (an Enterprise feature)", what)
+		return fmt.Errorf("%s: this Admiral API does not offer customer-held control to this organisation yet (402); it is available to every organisation once the API is updated", what)
 	case http.StatusServiceUnavailable:
 		return fmt.Errorf("%s: secret files, or sealed secret files, are not available on this server (%s)", what, ae.Message)
 	}

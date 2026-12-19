@@ -33,6 +33,9 @@ type ctlFake struct {
 	policies map[string]*fakePolicy
 	devices  []map[string]any
 	puts     []string // bodies of every PUT
+	// docs, when set, makes the first upload of a name need an
+	// acknowledgement of this documentation version (the 2026-12-19 API).
+	docs string
 }
 
 type fakePolicy struct {
@@ -163,10 +166,17 @@ func (f *ctlFake) setView(ctl string) map[string]any {
 
 func (f *ctlFake) putSet(w http.ResponseWriter, ctl string, body []byte) {
 	var req struct {
-		Chain []byte `json:"chain"`
+		Chain           []byte `json:"chain"`
+		Acknowledgement *struct {
+			DocsVersion string `json:"docs_version"`
+		} `json:"acknowledgement"`
 	}
-	if decodeStrictJSON(body, &req) != nil {
+	if decodeStrictJSON(body, &req) != nil || (f.docs == "" && req.Acknowledgement != nil) {
 		reply(w, 400, "bad body", nil)
+		return
+	}
+	if ack := req.Acknowledgement; f.docs != "" && len(f.sets[ctl]) == 0 && (ack == nil || ack.DocsVersion != f.docs) {
+		reply(w, 422, "Read the docs", map[string]string{"error_code": "acknowledgement_required", "docs_url": "https://docs.example/control", "docs_version": f.docs})
 		return
 	}
 	c, err := core.ParseChain(req.Chain)
@@ -767,7 +777,7 @@ func TestControlAPIErrors(t *testing.T) {
 		t.Errorf("409: %d %q", c, e)
 	}
 	d.on("PUT /v1/control/sets/default", func(w http.ResponseWriter, _ *http.Request) { reply(w, 402, "enterprise_required", nil) })
-	if c, _, e := a.run("", "submit", p1); c != 1 || !strings.Contains(e, "not enabled for this organisation") {
+	if c, _, e := a.run("", "submit", p1); c != 1 || !strings.Contains(e, "does not offer customer-held control to this organisation yet") {
 		t.Errorf("402: %d %q", c, e)
 	}
 	if _, err := os.Stat(chainDir(a.keys, testOrg)); err == nil {
@@ -937,5 +947,110 @@ func FuzzParseProposal(f *testing.F) {
 			t.Fatal("document changed")
 		}
 		_, _ = cp.sigState()
+	})
+}
+
+// The first upload of a name needs an acknowledgement of the documentation
+// version the API names: asked once, by typing the name, or given with
+// --accept-docs. The first request never carries the field, so an API from
+// before it answers as it always did.
+func TestControlSubmitAcknowledgement(t *testing.T) {
+	setup := func(t *testing.T, interactive bool) (*docAPI, *ctlFake, machine, string) {
+		old := isInteractive
+		isInteractive = func() bool { return interactive }
+		t.Cleanup(func() { isInteractive = old })
+		d, f := newCtlFake(t)
+		f.docs = "2026-12-19"
+		work := t.TempDir()
+		a := newMachine(t)
+		p := filepath.Join(work, "v1.json")
+		a.ok("init", "--threshold", "1", "--signer", a.signer(work, "alice"), "--out", p)
+		a.ok("sign", p)
+		return d, f, a, p
+	}
+	const ackBody = `"acknowledgement":{"docs_version":"2026-12-19"}`
+
+	t.Run("typed name", func(t *testing.T) {
+		_, f, a, p := setup(t, true)
+		code, _, e := a.run("default\n", "submit", p)
+		if code != 0 {
+			t.Fatalf("submit: %d %s", code, e)
+		}
+		hasAll(t, "prompt", e, "https://docs.example/control", "documentation version 2026-12-19",
+			"1. You hold the keys and Admiral cannot recover them.", "2. Enforcing fleets need your approval",
+			"3. Leaving Admiral is device exit ('admrl device exit')", "docs.admrl.co/leaving-admiral")
+		if len(f.puts) != 2 || strings.Contains(f.puts[0], "acknowledgement") || !strings.Contains(f.puts[1], ackBody) {
+			t.Fatalf("puts: %q", f.puts)
+		}
+		if len(f.sets[testOrg]) != 1 {
+			t.Error("not stored")
+		}
+		// Version 2 of the same name is not asked.
+		p2 := filepath.Join(t.TempDir(), "v2.json")
+		a.ok("change", "--threshold", "1", "--mode", "observe", "--out", p2)
+		a.ok("sign", p2)
+		a.ok("submit", p2)
+		if len(f.puts) != 3 || strings.Contains(f.puts[2], "acknowledgement") || len(f.sets[testOrg]) != 2 {
+			t.Errorf("version 2: %q", f.puts[2:])
+		}
+	})
+
+	t.Run("wrong name", func(t *testing.T) {
+		_, f, a, p := setup(t, true)
+		code, _, e := a.run("yes\n", "submit", p)
+		if code != 1 || !strings.Contains(e, "not confirmed: nothing was uploaded") {
+			t.Fatalf("wrong name: %d %q", code, e)
+		}
+		if len(f.puts) != 1 || len(f.sets[testOrg]) != 0 {
+			t.Errorf("sent after refusal: %q", f.puts)
+		}
+		if _, err := os.Stat(chainDir(a.keys, testOrg)); err == nil {
+			t.Error("a refused upload was kept locally")
+		}
+	})
+
+	t.Run("flag without a terminal", func(t *testing.T) {
+		_, f, a, p := setup(t, false)
+		if code, _, e := a.run("", "submit", p, "--accept-docs", "2026-12-19"); code != 0 {
+			t.Fatalf("flag: %d %s", code, e)
+		}
+		if len(f.puts) != 2 || strings.Contains(f.puts[0], "acknowledgement") || !strings.Contains(f.puts[1], ackBody) || len(f.sets[testOrg]) != 1 {
+			t.Errorf("puts: %q", f.puts)
+		}
+	})
+
+	t.Run("flag names an old version", func(t *testing.T) {
+		_, f, a, p := setup(t, false)
+		code, _, e := a.run("", "submit", p, "--accept-docs", "2020-01-01")
+		hasAll(t, "stderr", e, "--accept-docs 2020-01-01 is not the current documentation version 2026-12-19", "https://docs.example/control")
+		if code != 1 || len(f.puts) != 1 || len(f.sets[testOrg]) != 0 {
+			t.Errorf("%d %q", code, f.puts)
+		}
+	})
+
+	t.Run("no terminal and no flag", func(t *testing.T) {
+		_, f, a, p := setup(t, false)
+		code, _, e := a.run("default\n", "submit", p)
+		hasAll(t, "stderr", e, "read https://docs.example/control first", "--accept-docs 2026-12-19")
+		if code != 1 || len(f.puts) != 1 || len(f.sets[testOrg]) != 0 {
+			t.Errorf("%d %q", code, f.puts)
+		}
+	})
+
+	t.Run("old API", func(t *testing.T) {
+		d, f, a, p := setup(t, true)
+		f.docs = ""
+		if code, _, e := a.run("", "submit", p); code != 0 || strings.Contains(f.puts[0], "acknowledgement") {
+			t.Fatalf("old API: %d %q %q", code, e, f.puts)
+		}
+		// A non-Enterprise organisation on an old API: the 402 reads as before and nothing is asked.
+		f.puts = nil
+		d.on("PUT /v1/control/sets/other", func(w http.ResponseWriter, _ *http.Request) { reply(w, 402, "enterprise_required", nil) })
+		p2 := filepath.Join(t.TempDir(), "o.json")
+		a.ok("init", "--name", "other", "--threshold", "1", "--signer", a.signer(t.TempDir(), "bob"), "--out", p2)
+		a.ok("sign", p2, "--kid", "bob")
+		if code, _, e := a.run("", "submit", p2); code != 1 || !strings.Contains(e, "does not offer customer-held control to this organisation yet") {
+			t.Errorf("402: %d %q", code, e)
+		}
 	})
 }

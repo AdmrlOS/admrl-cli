@@ -655,7 +655,7 @@ func TestSecretErrorsSayWhatToDo(t *testing.T) {
 			t.Errorf("%s: exit %d, want %d: %s", code, got, want, e)
 		}
 	}
-	for status, want := range map[int]string{402: "not enabled for this organisation", 503: "not available on this server"} {
+	for status, want := range map[int]string{402: "does not offer customer-held control to this organisation yet", 503: "not available on this server"} {
 		sw.f.failCode, sw.f.failStat = "other", status
 		if got, _, e := sw.put(t, plain, "--path", "/admrl/secrets/app.env", "--configuration", testCfg); got != 1 || !strings.Contains(e, want) {
 			t.Errorf("%d: %d %s", status, got, e)

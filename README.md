@@ -465,6 +465,16 @@ chain it shows the API's view marked "not verified locally". Changing to
 `enforce` (and following an enforcing key set) asks you to type the key set
 name: Admiral cannot undo it.
 
+**First upload of a key set name.** Customer-held control is available to every
+organisation. The first `submit` of a name prints the documentation address and
+three points (you hold the keys and Admiral cannot recover them; enforcing
+fleets need your approval for the actions the documentation lists; leaving
+Admiral is `admrl device exit`), then asks you to type the key set name. A
+script passes `--accept-docs VERSION`, the documentation version the API names
+in its refusal; without a terminal and without the flag the command exits 1 and
+prints the address. Later versions of the same name are not asked, and every
+new name asks once.
+
 **Private key file** (admrl-core `orgcontrol.PrivateKey.MarshalFile`): canonical
 JSON `{"schema":"admiral.org-signer-key/v1","kid":...,"ed25519_seed":...,"ml_dsa_87_seed":...}`,
 both seeds 32 bytes in unpadded base64url.

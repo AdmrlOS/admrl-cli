@@ -144,18 +144,24 @@ func (e *Env) controlGroup() *cobra.Command {
 		RunE:        func(cmd *cobra.Command, a []string) error { return e.controlSign(cmd.Context(), keys, signKID, a[0]) },
 	}
 	sign.Flags().StringVar(&signKID, "kid", "", "signer key to sign with (default: the only one here)")
-	var subDF docFlags
+	var subF ctlSubmitFlags
 	submit := &cobra.Command{
-		Use:   "submit PROPOSAL",
+		Use:   "submit PROPOSAL [--accept-docs VERSION]",
 		Short: "verify a signed proposal and upload it",
 		Long: lines("Verifies on this machine that the proposal has enough signatures (version 1: its own",
 			"threshold; later versions: the current threshold and its own; a delegation: the newest set's",
-			"threshold), uploads it and keeps the verified chain on this machine."),
-		Example: "  admrl control submit default-v2.proposal.json",
+			"threshold), uploads it and keeps the verified chain on this machine.",
+			"",
+			"The first upload of a key set name asks you to confirm that you have read the customer-held",
+			"control documentation: it prints the address and the three things to understand, then you",
+			"type the key set name. A script passes the documentation version the API names with",
+			"--accept-docs. Later versions of the same name are not asked."),
+		Example: lines("  admrl control submit default-v2.proposal.json", "  admrl control submit default-v1.proposal.json --accept-docs 2026-12-19"),
 		Args:    posArgs(1, 1, "proposal"),
-		RunE:    func(cmd *cobra.Command, a []string) error { return e.controlSubmit(cmd.Context(), keys, &subDF, a[0]) },
+		RunE:    func(cmd *cobra.Command, a []string) error { return e.controlSubmit(cmd.Context(), keys, &subF, a[0]) },
 	}
-	subDF.bind(submit.Flags(), flagsDoc)
+	subF.df.bind(submit.Flags(), flagsDoc)
+	submit.Flags().StringVar(&subF.acceptDocs, "accept-docs", "", "documentation `VERSION` you have read (for scripts; the first upload of a key set name)")
 	cmds = append(cmds, sign, submit)
 
 	// ---- delegate ----
@@ -307,6 +313,11 @@ type ctlDelegateFlags struct {
 	name, delegate, out string
 	classes, scope      []string
 	days                int
+}
+
+type ctlSubmitFlags struct {
+	df         docFlags
+	acceptDocs string
 }
 
 type ctlReadFlags struct {
@@ -775,6 +786,72 @@ func (e *Env) confirmEnforce(ctx context.Context, ctl string, threshold int, wha
 	fmt.Fprintln(e.stderr, "Devices that follow it will refuse every action your keys have not approved.")
 	fmt.Fprintln(e.stderr, "Admiral cannot undo this: only a key set change signed by your keys can.")
 	fmt.Fprintf(e.stderr, "If fewer than %d of its signers keep their keys, these devices can only be recovered at the device.\n", threshold)
+	return e.typeName(ctx, name, "not confirmed: nothing was written or signed")
+}
+
+// setPut is the body of PUT /v1/control/sets/{name}. The acknowledgement is
+// sent only after the API asked for it, so an API that does not know the
+// field (it rejects unknown fields) never sees it.
+type setPut struct {
+	Chain           []byte   `json:"chain"`
+	Acknowledgement *docsAck `json:"acknowledgement,omitempty"`
+}
+
+type docsAck struct {
+	DocsVersion string `json:"docs_version"`
+}
+
+// controlDocsURL is the page named when the API's answer carries none.
+const controlDocsURL = "https://docs.admrl.co/core-concepts/customer-held-control"
+
+// ackRequired returns the API's refusal of a first upload that carries no
+// (or an out-of-date) documentation acknowledgement, else nil.
+func ackRequired(err error) *api.Error {
+	var ae *api.Error
+	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity && errorCode(ae) == "acknowledgement_required" {
+		return ae
+	}
+	return nil
+}
+
+// acknowledgeDocs answers the API's acknowledgement_required: it prints the
+// documentation address and the three points, then takes the typed key set
+// name, or --accept-docs naming the version the API asked for. A refused
+// answer or a terminal-less run without the flag is an error carrying the
+// address.
+func (e *Env) acknowledgeDocs(ctx context.Context, ae *api.Error, ctl, accepted string) (*docsAck, error) {
+	version, _ := ae.Data["docs_version"].(string)
+	docsURL, _ := ae.Data["docs_url"].(string)
+	if docsURL == "" {
+		docsURL = controlDocsURL
+	}
+	if version == "" {
+		return nil, fmt.Errorf("refused (acknowledgement_required): %s", ae.Message)
+	}
+	if accepted != "" {
+		if accepted != version {
+			return nil, fmt.Errorf("--accept-docs %s is not the current documentation version %s: read %s, then pass --accept-docs %s", accepted, version, docsURL, version)
+		}
+		return &docsAck{DocsVersion: version}, nil
+	}
+	if !e.interactive() {
+		return nil, fmt.Errorf("read %s first, then pass --accept-docs %s to continue", docsURL, version)
+	}
+	_, name := splitControl(ctl)
+	w := e.stderr
+	fmt.Fprintf(w, "Read %s before using customer-held control (documentation version %s).\n", docsURL, version)
+	fmt.Fprintln(w, "  1. You hold the keys and Admiral cannot recover them.")
+	fmt.Fprintln(w, "  2. Enforcing fleets need your approval for configuration changes, commands, updates, trust changes and remote sessions.")
+	fmt.Fprintf(w, "  3. Leaving Admiral is device exit ('%s device exit'), and under enforce it needs your approval too: see docs.admrl.co/leaving-admiral.\n", e.name())
+	if err := e.typeName(ctx, name, "not confirmed: nothing was uploaded"); err != nil {
+		return nil, err
+	}
+	return &docsAck{DocsVersion: version}, nil
+}
+
+// typeName asks for the key set name and returns refusal unless the answer
+// is exactly it.
+func (e *Env) typeName(ctx context.Context, name, refusal string) error {
 	fmt.Fprintf(e.stderr, "Type the key set name (%s) to continue: ", name)
 	ch := make(chan string, 1)
 	go func() {
@@ -790,7 +867,7 @@ func (e *Env) confirmEnforce(ctx context.Context, ctl string, threshold int, wha
 			if s == "" {
 				fmt.Fprintln(e.stderr)
 			}
-			return errors.New("not confirmed: nothing was written or signed")
+			return errors.New(refusal)
 		}
 	}
 	return nil
@@ -867,7 +944,7 @@ func controlAPIError(err error, what string) error {
 	code, _ := ae.Data["error_code"].(string)
 	switch {
 	case ae.Status == http.StatusPaymentRequired:
-		return fmt.Errorf("%s: customer-held control is not enabled for this organisation (an Enterprise feature)", what)
+		return fmt.Errorf("%s: this Admiral API does not offer customer-held control to this organisation yet (402); it is available to every organisation once the API is updated", what)
 	case ae.Status == http.StatusConflict:
 		return &exitErr{code: exitConflict, err: fmt.Errorf("%s: the API holds another document for this version or id: someone submitted a different change first. Run 'admrl control status' and start again from the newest version", what)}
 	case ae.Status == http.StatusUnprocessableEntity:
@@ -993,7 +1070,8 @@ func (e *Env) apiBehind(ctx context.Context, c *api.Client, lc *localChain) erro
 	return nil
 }
 
-func (e *Env) controlSubmit(ctx context.Context, keysFlag string, df *docFlags, path string) error {
+func (e *Env) controlSubmit(ctx context.Context, keysFlag string, f *ctlSubmitFlags, path string) error {
+	df := &f.df
 	cp, err := readProposal(path)
 	if err != nil {
 		return err
@@ -1062,8 +1140,17 @@ func (e *Env) controlSubmit(ctx context.Context, keysFlag string, df *docFlags, 
 		Fingerprint string  `json:"fingerprint"`
 		Stored      []int64 `json:"stored"`
 	}
-	if err := ctlDo(ctx, c, http.MethodPut, setPath(ctl), nil, map[string][]byte{"chain": b}, &res); err != nil {
-		return controlAPIError(err, "submit version "+strconv.FormatUint(ks.Version, 10)+" of "+ctl)
+	what := "submit version " + strconv.FormatUint(ks.Version, 10) + " of " + ctl
+	body := setPut{Chain: b}
+	err = ctlDo(ctx, c, http.MethodPut, setPath(ctl), nil, body, &res)
+	if ae := ackRequired(err); ae != nil {
+		if body.Acknowledgement, err = e.acknowledgeDocs(ctx, ae, ctl, f.acceptDocs); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		err = ctlDo(ctx, c, http.MethodPut, setPath(ctl), nil, body, &res)
+	}
+	if err != nil {
+		return controlAPIError(err, what)
 	}
 	if err := lc.push(el); err != nil {
 		return fmt.Errorf("stored by the API, but not kept on this machine: %w", err)
