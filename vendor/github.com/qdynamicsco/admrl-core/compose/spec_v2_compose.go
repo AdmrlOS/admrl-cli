@@ -259,6 +259,7 @@ func (s *ConfigurationSpec) wireSet() (*container.ServiceSet, error) {
 		IsolateDevices:       o.IsolateDevices,
 		ExposeDBus:           o.ExposeDBus,
 		DisableHostBluetooth: o.DisableHostBluetooth,
+		GPURuntime:           o.GPURuntime,
 	}
 	if ic := o.ImageCleaning; ic != nil {
 		set.Options.ImageCleaning = &container.ImageCleaningPolicy{
@@ -336,6 +337,7 @@ func (svc Service) wire(name string) (container.Service, error) {
 		Init:               svc.Init,
 		Systemd:            svc.Systemd,
 		Wifi:               svc.Wifi,
+		GPURuntime:         svc.GPURuntime,
 	}
 	f := "spec.services." + name
 	for _, m := range svc.Mounts {

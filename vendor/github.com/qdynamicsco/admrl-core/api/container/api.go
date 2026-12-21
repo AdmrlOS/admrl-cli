@@ -82,7 +82,7 @@ type VolumeInfo struct {
 	ReadOnly   bool      `json:"readOnly,omitempty" cbor:"5,keyasint,omitempty,omitzero"`
 	QuotaBytes int64     `json:"quotaBytes,omitempty" cbor:"6,keyasint,omitempty,omitzero"`
 	UsageBytes int64     `json:"usageBytes,omitempty" cbor:"7,keyasint,omitempty,omitzero"`
-	CreatedAt  time.Time `json:"createdAt,omitempty" cbor:"8,keyasint,omitempty,omitzero"`
+	CreatedAt  time.Time `json:"createdAt,omitzero" cbor:"8,keyasint,omitempty,omitzero"`
 	// Hash is the on-disk volume id (directory name under /admrl/volumes).
 	Hash string `json:"hash,omitempty" cbor:"9,keyasint,omitempty,omitzero"`
 	// InUse is true when the current workload configuration references the volume.
@@ -94,7 +94,7 @@ type VolumeInfo struct {
 // VolumeBackup is one read-only backup snapshot of a volume.
 type VolumeBackup struct {
 	Name       string    `json:"name" cbor:"1,keyasint,omitempty,omitzero"`
-	CreatedAt  time.Time `json:"createdAt,omitempty" cbor:"2,keyasint,omitempty,omitzero"`
+	CreatedAt  time.Time `json:"createdAt,omitzero" cbor:"2,keyasint,omitempty,omitzero"`
 	UsageBytes int64     `json:"usageBytes,omitempty" cbor:"3,keyasint,omitempty,omitzero"`
 }
 
@@ -152,7 +152,7 @@ type ContainerRollback struct {
 	ToVersion             int       `json:"toVersion,omitempty"             cbor:"4,keyasint,omitempty,omitzero"`
 	Reason                string    `json:"reason,omitempty"                cbor:"5,keyasint,omitempty,omitzero"`
 	Failures              int       `json:"failures,omitempty"              cbor:"6,keyasint,omitempty,omitzero"`
-	At                    time.Time `json:"at,omitempty"                    cbor:"7,keyasint,omitempty,omitzero"`
+	At                    time.Time `json:"at,omitzero"                    cbor:"7,keyasint,omitempty,omitzero"`
 }
 
 // ContainerTransition represents in-flight workload update progress (e.g. layer download, extraction).
@@ -175,7 +175,7 @@ type WorkloadReport struct {
 	Status        *ContainerStatus `json:"status" cbor:"1,keyasint,omitempty,omitzero"`
 	Configuration *Configuration   `json:"configuration" cbor:"2,keyasint,omitempty,omitzero"`
 	DeviceID      string           `json:"deviceId,omitempty" cbor:"3,keyasint,omitempty,omitzero"`
-	Timestamp     time.Time        `json:"timestamp,omitempty" cbor:"4,keyasint,omitempty,omitzero"`
+	Timestamp     time.Time        `json:"timestamp,omitzero" cbor:"4,keyasint,omitempty,omitzero"`
 
 	// Set is the applied service set. Configuration (key 2) is still filled
 	// with the legacy single-service form when the set is expressible in it,
@@ -199,7 +199,7 @@ type Configuration struct {
 	Mounts            []Mount           `json:"mounts,omitempty" cbor:"7,keyasint,omitempty,omitzero"`
 	Options           *Options          `json:"options,omitempty" cbor:"8,keyasint,omitempty,omitzero"`
 	Ports             []Port            `json:"ports,omitempty" cbor:"9,keyasint,omitempty,omitzero"`
-	UpdatedAt         time.Time         `json:"updatedAt,omitempty" cbor:"10,keyasint,omitempty,omitzero"`
+	UpdatedAt         time.Time         `json:"updatedAt,omitzero" cbor:"10,keyasint,omitempty,omitzero"`
 	Version           int               `json:"version,omitempty" cbor:"11,keyasint,omitempty,omitzero"`
 	Volumes           map[string]Volume `json:"volumes,omitempty" cbor:"12,keyasint,omitempty,omitzero"`
 	Auth              *AuthConfig       `json:"auth,omitempty" cbor:"13,keyasint,omitempty,omitzero"`
@@ -325,6 +325,35 @@ type Mount struct {
 	Options     []string `json:"options,omitempty" cbor:"4,keyasint,omitempty,omitzero"`
 }
 
+// GPU runtime choices (Options.GPURuntime and Service.GPURuntime).
+// Empty means GPURuntimeAdmiral at configuration level and inherit at service level.
+const (
+	GPURuntimeAdmiral = "admrl"
+	GPURuntimeCUDA    = "cuda"
+)
+
+// ValidGPURuntime reports whether r is a valid GPURuntime value ("" included).
+func ValidGPURuntime(r string) bool {
+	return r == "" || r == GPURuntimeAdmiral || r == GPURuntimeCUDA
+}
+
+// EffectiveGPURuntime resolves the effective GPU runtime for a service given
+// its per-service override and configuration-level default. Returns
+// GPURuntimeCUDA only when the resolved setting is GPURuntimeCUDA, else
+// GPURuntimeAdmiral (default on).
+func EffectiveGPURuntime(serviceRuntime, optionsRuntime string) string {
+	if serviceRuntime != "" {
+		if serviceRuntime == GPURuntimeCUDA {
+			return GPURuntimeCUDA
+		}
+		return GPURuntimeAdmiral
+	}
+	if optionsRuntime == GPURuntimeCUDA {
+		return GPURuntimeCUDA
+	}
+	return GPURuntimeAdmiral
+}
+
 // Options defines container runtime options
 type Options struct {
 	// If true, the workloads manages the screen/inputs.
@@ -341,6 +370,9 @@ type Options struct {
 	AutoUpdate           *AutoUpdateConfig    `json:"autoUpdate,omitempty" cbor:"10,keyasint,omitempty,omitzero"`
 	ExposeDBus           bool                 `json:"exposeDBus,omitempty" cbor:"11,keyasint,omitempty,omitzero"`
 	DisableHostBluetooth bool                 `json:"disableHostBluetooth,omitempty" cbor:"12,keyasint,omitempty,omitzero"`
+	// GPURuntime selects the GPU userspace runtime for services that do not
+	// override it: "" or GPURuntimeAdmiral ("admrl", default) or GPURuntimeCUDA ("cuda").
+	GPURuntime string `json:"gpuRuntime,omitempty" cbor:"13,keyasint,omitempty,omitzero"`
 }
 
 // AutoUpdateConfig defines cron-based image update schedules
@@ -408,5 +440,5 @@ type SecretFileStatus struct {
 	SHA256    string    `json:"sha256,omitempty" cbor:"3,keyasint,omitempty,omitzero"`
 	State     string    `json:"state" cbor:"4,keyasint,omitempty,omitzero"` // "applied", "unchanged", "failed"
 	Error     string    `json:"error,omitempty" cbor:"5,keyasint,omitempty,omitzero"`
-	AppliedAt time.Time `json:"appliedAt,omitempty" cbor:"6,keyasint,omitempty,omitzero"`
+	AppliedAt time.Time `json:"appliedAt,omitzero" cbor:"6,keyasint,omitempty,omitzero"`
 }

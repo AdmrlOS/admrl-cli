@@ -163,6 +163,8 @@ type Service struct {
 	Systemd bool `bson:"systemd,omitempty" json:"systemd,omitempty"`
 	// Let the workload scan and manage the device's Wi-Fi through the agent's socket: read (scan, status, saved networks) or config (also join and forget). Needs the fleet host-access policy to allow it. Compose: x-admrl.wifi.
 	Wifi string `bson:"wifi,omitempty" json:"wifi,omitempty" enums:"read,config" example:"read"`
+	// Override the configuration GPU runtime for this service: admrl (Admiral Runtime) or cuda (Standard CUDA). Empty inherits options.gpuRuntime (default Admiral Runtime). Compose: x-admrl.gpuRuntime.
+	GPURuntime string `bson:"gpuRuntime,omitempty" json:"gpuRuntime,omitempty" enums:"admrl,cuda" example:"admrl"`
 }
 
 // ServicePort publishes a container port of one service.
@@ -247,6 +249,8 @@ type SetOptions struct {
 	ExposeDBus bool `bson:"exposeDBus" json:"exposeDBus"`
 	// Stop the host Bluetooth service while the set owns Bluetooth.
 	DisableHostBluetooth bool `bson:"disableHostBluetooth" json:"disableHostBluetooth"`
+	// GPU runtime for services that do not override it: admrl (Admiral Runtime, default when omitted) or cuda (Standard CUDA).
+	GPURuntime string `bson:"gpuRuntime,omitempty" json:"gpuRuntime,omitempty" enums:"admrl,cuda" example:"admrl"`
 	// Image retention and scheduled cleanup settings.
 	ImageCleaning *SetImageCleaning `bson:"imageCleaning,omitempty" json:"imageCleaning,omitempty"`
 
@@ -576,6 +580,9 @@ func (s *ConfigurationSpec) Validate() error {
 		if svc.TTY {
 			ttys = append(ttys, name)
 		}
+		if !container.ValidGPURuntime(svc.GPURuntime) {
+			return fieldErrorf(f+".gpuRuntime", "must be %q or %q, got %q", container.GPURuntimeAdmiral, container.GPURuntimeCUDA, svc.GPURuntime)
+		}
 		if err := svc.validateComposeFields(f); err != nil {
 			return err
 		}
@@ -583,6 +590,9 @@ func (s *ConfigurationSpec) Validate() error {
 	}
 	if len(ttys) > 1 {
 		return fieldErrorf("spec.services", "at most one service may set tty, got %s", strings.Join(ttys, ", "))
+	}
+	if !container.ValidGPURuntime(s.Options.GPURuntime) {
+		return fieldErrorf("spec.options.gpuRuntime", "must be %q or %q, got %q", container.GPURuntimeAdmiral, container.GPURuntimeCUDA, s.Options.GPURuntime)
 	}
 	if err := s.EdgeWire.Validate(); err != nil {
 		return err

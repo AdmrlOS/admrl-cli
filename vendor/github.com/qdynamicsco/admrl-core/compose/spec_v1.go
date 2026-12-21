@@ -190,6 +190,8 @@ type ContainerOptions struct {
 	ExposeDBus bool `bson:"expose_dbus" json:"exposeDBus"`
 	// Stop the host Bluetooth service while the workload owns Bluetooth.
 	DisableHostBluetooth bool `bson:"disable_host_bluetooth" json:"disableHostBluetooth"`
+	// GPU runtime: admrl (Admiral Runtime, default when omitted) or cuda (Standard CUDA).
+	GPURuntime string `bson:"gpu_runtime,omitempty" json:"gpuRuntime,omitempty"`
 }
 
 // VolumeMount represents a custom volume mount

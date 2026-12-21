@@ -221,6 +221,9 @@ func (c *composeConv) convert(doc map[string]any) *ConfigurationSpec {
 			spec.EdgeWire = x.EdgeWire
 			spec.SignaturePolicy = x.SignaturePolicy
 			if x.Options != nil {
+				if !container.ValidGPURuntime(x.Options.GPURuntime) {
+					c.errorf("x-admrl.options.gpuRuntime", "must be %q or %q", container.GPURuntimeAdmiral, container.GPURuntimeCUDA)
+				}
 				spec.Options = *x.Options
 			}
 		}

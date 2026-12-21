@@ -298,6 +298,11 @@ func (c *composeConv) applyServiceX(s *svcConv) {
 	} else {
 		svc.Wifi = x.Wifi
 	}
+	if !container.ValidGPURuntime(x.GPURuntime) {
+		c.errorf(xp+".gpuRuntime", "must be %q or %q", container.GPURuntimeAdmiral, container.GPURuntimeCUDA)
+	} else {
+		svc.GPURuntime = x.GPURuntime
+	}
 	if svc.Systemd && svc.ReadOnlyRoot {
 		c.errorf(xp+".systemd", "systemd needs a writable root (remove read_only)")
 	}

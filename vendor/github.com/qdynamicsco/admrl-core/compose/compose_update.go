@@ -102,6 +102,10 @@ func ApplyComposeCarryOver(res *ComposeResult, base *ConfigurationSpec, baseVers
 			svc.Wifi = bs.Wifi
 			carry(p + "wifi")
 		}
+		if bs.GPURuntime != "" && svc.GPURuntime == "" {
+			svc.GPURuntime = bs.GPURuntime
+			carry(p + "gpuRuntime")
+		}
 		if bs.EffectiveProcessDefaults() != svc.EffectiveProcessDefaults() {
 			svc.ProcessDefaults = bs.EffectiveProcessDefaults()
 			carry(p + "processDefaults")
@@ -129,6 +133,7 @@ func ApplyComposeCarryOver(res *ComposeResult, base *ConfigurationSpec, baseVers
 func isZeroOptions(o SetOptions) bool {
 	c := canonicalOptions(o)
 	return !c.HostResolv && !c.HostHosts && !c.IsolateDevices && !c.ExposeDBus && !c.DisableHostBluetooth &&
+		c.GPURuntime == "" &&
 		c.ImageCleaning == nil && !c.NewPrivileges && !c.Privileged && !c.ParentCgroupDevices && c.Cgroup == "" &&
 		c.MaskedPaths == nil && c.ReadonlyPaths == nil && c.Capabilities == nil && c.Devices == nil
 }

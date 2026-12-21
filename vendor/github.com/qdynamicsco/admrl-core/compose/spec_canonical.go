@@ -85,6 +85,9 @@ func Canonical(s *ConfigurationSpec) *ConfigurationSpec {
 }
 
 func canonicalOptions(o SetOptions) SetOptions {
+	if o.GPURuntime == container.GPURuntimeAdmiral {
+		o.GPURuntime = ""
+	}
 	o.MaskedPaths = nilIfEmpty(slices.Clone(o.MaskedPaths))
 	o.ReadonlyPaths = nilIfEmpty(slices.Clone(o.ReadonlyPaths))
 	o.Capabilities = nilIfEmpty(slices.Clone(o.Capabilities))

@@ -102,6 +102,7 @@ func MigrateSpecV1(v1 *SpecV1) (*ConfigurationSpec, *MigrationReport) {
 			IsolateDevices:       !o.AllDevicesAllowed,
 			ExposeDBus:           o.ExposeDBus,
 			DisableHostBluetooth: o.DisableHostBluetooth,
+			GPURuntime:           o.GPURuntime,
 			ImageCleaning:        imageCleaningV2(o.ImageCleaning),
 			NewPrivileges:        o.NewPrivileges,
 			Privileged:           o.Privileged,
@@ -179,6 +180,13 @@ func MigrateSpecV1(v1 *SpecV1) (*ConfigurationSpec, *MigrationReport) {
 
 	out.Services = map[string]Service{MigratedServiceName: svc}
 	return out, rep
+}
+
+func legacyGPURuntime(svcRuntime, optsRuntime string) string {
+	if svcRuntime != "" {
+		return svcRuntime
+	}
+	return optsRuntime
 }
 
 // LegacyFromV2 converts a version-2 spec back to version 1, the shape the
@@ -263,6 +271,7 @@ func legacyFromV2(s *ConfigurationSpec) (*SpecV1, []string) {
 			ImageCleaning:        imageCleaningV1(o.ImageCleaning),
 			ExposeDBus:           o.ExposeDBus,
 			DisableHostBluetooth: o.DisableHostBluetooth,
+			GPURuntime:           legacyGPURuntime(svc.GPURuntime, o.GPURuntime),
 		},
 	}
 	switch {

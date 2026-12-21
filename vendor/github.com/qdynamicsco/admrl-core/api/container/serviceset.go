@@ -232,6 +232,11 @@ type Service struct {
 	// networks) or WifiConfig (also join and forget). Gated by the fleet
 	// security policy (HostAccessWifi). Compose: x-admrl.wifi.
 	Wifi string `json:"wifi,omitempty" cbor:"42,keyasint,omitempty,omitzero"`
+	// GPURuntime overrides Options.GPURuntime for this service: "" inherits
+	// Options.GPURuntime (default GPURuntimeAdmiral), GPURuntimeAdmiral ("admrl")
+	// forces Admiral Runtime, and GPURuntimeCUDA ("cuda") runs stock CUDA.
+	// Compose: x-admrl.gpuRuntime.
+	GPURuntime string `json:"gpuRuntime,omitempty" cbor:"43,keyasint,omitempty,omitzero"`
 }
 
 // Wifi access levels (Service.Wifi). WifiConfig includes WifiRead.
@@ -426,6 +431,9 @@ func (s ServiceSet) Validate() error {
 	default:
 		return fmt.Errorf("network.mode: unknown value %q (bridge or host)", mode)
 	}
+	if s.Options != nil && !ValidGPURuntime(s.Options.GPURuntime) {
+		return fmt.Errorf("options.gpuRuntime: %q is not supported (admrl or cuda)", s.Options.GPURuntime)
+	}
 
 	byName := make(map[string]*Service, len(s.Services))
 	for i := range s.Services {
@@ -515,6 +523,9 @@ func (s ServiceSet) validateService(svc *Service, byName map[string]*Service) er
 	}
 	if !ValidWifi(svc.Wifi) {
 		return fmt.Errorf("wifi: %q is not supported (read or config)", svc.Wifi)
+	}
+	if !ValidGPURuntime(svc.GPURuntime) {
+		return fmt.Errorf("gpuRuntime: %q is not supported (admrl or cuda)", svc.GPURuntime)
 	}
 	if svc.Systemd && svc.ReadOnlyRoot {
 		return errors.New("systemd: needs a writable root (readOnlyRoot is set)")

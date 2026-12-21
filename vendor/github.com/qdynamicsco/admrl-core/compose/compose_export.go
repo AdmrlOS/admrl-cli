@@ -781,6 +781,9 @@ func (e *composeExporter) service(s *ConfigurationSpec, name string, svc Service
 	if svc.Wifi != "" {
 		x.add("wifi", strNode(svc.Wifi))
 	}
+	if svc.GPURuntime != "" {
+		x.add("gpuRuntime", strNode(svc.GPURuntime))
+	}
 	if svc.ProcessDefaults == container.ProcessDefaultsRoot {
 		x.add("processDefaults", strNode(container.ProcessDefaultsRoot))
 	}
