@@ -72,6 +72,8 @@ func TestEveryDocumentedInvocationResolves(t *testing.T) {
 		{[]string{"rescue", "lan", "issue", "--fleet", "site-a", "--app", "exec", "--ttl", "72h"}, "admrl rescue lan issue", []string{"fleet", "app", "ttl"}, 0},
 		{[]string{"rescue", "lan", "issue", "--device", "edge-1", "--app", "dev", "--service", "web"}, "admrl rescue lan issue", []string{"device", "app", "service"}, 0},
 		{[]string{"rescue", "lan", "list"}, "admrl rescue lan list", nil, 0},
+		{[]string{"mcu", "upload", "build/door.s3.aot", "--ref", "https://example.com/door.wasm", "--json"}, "admrl mcu upload", []string{"ref", "json"}, 1},
+		{[]string{"mcu", "list", "--json", "--org", id}, "admrl mcu list", []string{"json", "org"}, 0},
 		{[]string{"rescue", "lan", "list", "--local"}, "admrl rescue lan list", []string{"local"}, 0},
 		{[]string{"rescue", "lan", "revoke", "rl_0123456789abcdef0123"}, "admrl rescue lan revoke", nil, 1},
 		{[]string{"edgewire", "forward", "--relay", "-v", "edge-1", "web", "127.0.0.1:8080"}, "admrl edgewire forward", []string{"relay", "verbose"}, 3},
