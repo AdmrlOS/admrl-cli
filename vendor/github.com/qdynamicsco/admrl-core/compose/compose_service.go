@@ -293,6 +293,7 @@ func (c *composeConv) applyServiceX(s *svcConv) {
 	svc.TTY = x.TTY
 	svc.EphemeralRoot = x.EphemeralRoot
 	svc.Systemd = x.Systemd
+	svc.UpdateHold = x.UpdateHold
 	if !container.ValidWifi(x.Wifi) {
 		c.errorf(xp+".wifi", "must be %q or %q", container.WifiRead, container.WifiConfig)
 	} else {

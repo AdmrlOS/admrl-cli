@@ -658,6 +658,7 @@ const (
 	ConditionDiagnostics          = "DiagnosticsMode"
 	ConditionLocalOverride        = "LocalOverride"   // True while a LocalOverride is in effect
 	ConditionDevSession           = "DevSession"      // True while a developer session holds the device
+	ConditionUpdateHold           = "UpdateHold"      // True while a service holds updates; Message is "<service>: <reason>"
 	ConditionServicesHealthy      = "ServicesHealthy" // no supervised service is flapping, unstable, restarting or unsupervised
 	ConditionIntegrityOK          = "IntegrityOK"     // last scrub of every target passed (Unknown before the first pass)
 	ConditionCertsValid           = "CertsValid"      // no reported certificate is expired or about to expire

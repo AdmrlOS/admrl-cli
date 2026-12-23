@@ -659,22 +659,23 @@ func (e *Env) probeCmd() *cobra.Command {
 func (e *Env) rollbackCmd2() *cobra.Command {
 	var df docFlags
 	var to string
-	var yes bool
+	var yes, force bool
 	var hf *heldFlags
 	return e.deviceVerb("rollback", "switch a device back to its other A/B slot or previous agent", "roll back one device",
 		lines("system switches back to the other A/B slot (the device restarts); agent returns to the",
 			"previous agent binary (the agent restarts). Without --to the device's own rollback target",
 			"is used. To roll back a whole fleet, use 'admrl rollout create --rollback'."),
 		"  admrl rollback device edge-1 system\n  admrl rollback device edge-1 agent --to 1.4.2 --yes",
-		posArgs(2, 2, "id|name", "system|agent"), "device <id|name> system|agent [--to VERSION] [--yes]",
+		posArgs(2, 2, "id|name", "system|agent"), "device <id|name> system|agent [--to VERSION] [--force] [--yes]",
 		func(c *cobra.Command) {
 			df.bind(c.Flags(), flagsDoc)
 			c.Flags().StringVar(&to, "to", "", "version to land on (default: what the device reports as its rollback target)")
+			c.Flags().BoolVar(&force, "force", false, "roll back even while the workload holds updates (for example a robot on a mission)")
 			c.Flags().BoolVar(&yes, "yes", false, "do not ask for confirmation")
 			hf = e.bindHeld(c)
 		},
 		func(cmd *cobra.Command, a []string) error {
-			return e.rollbackCmd(cmd.Context(), &df, hf, to, yes, a[0], a[1])
+			return e.rollbackCmd(cmd.Context(), &df, hf, to, force, yes, a[0], a[1])
 		},
 		e.completeDeviceThen("system", "agent"))
 }

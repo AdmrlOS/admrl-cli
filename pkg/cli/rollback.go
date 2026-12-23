@@ -11,12 +11,13 @@ import (
 
 	"github.com/qdynamicsco/admrl-cli/internal/documents"
 	"github.com/qdynamicsco/admrl-cli/pkg/api"
+	api_device "github.com/qdynamicsco/admrl-core/api/device"
 )
 
 // Manual rollback of one device:
 //
 //	GET  /v1/devices/{id}/state            state.boot.rollback.{rootfs,initram}
-//	POST /v1/devices/{id}/rollback         {component, expect_version}
+//	POST /v1/devices/{id}/rollback         {component, expect_version, force}
 //	  202 {status: accepted, component, from_version, to_version}
 //	  409 {status: refused, reason, detail}
 
@@ -31,7 +32,7 @@ func rollbackComponent(name string) (string, error) {
 	return "", usageErr("unknown component %q: use system (other A/B slot) or agent (previous agent binary)", name)
 }
 
-func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, hf *heldFlags, to string, yes bool, dev, name string) error {
+func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, hf *heldFlags, to string, force, yes bool, dev, name string) error {
 	component, err := rollbackComponent(name)
 	if err != nil {
 		return err
@@ -80,7 +81,11 @@ func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, hf *heldFlags, to s
 		return nil
 	}
 
-	body, _ := json.Marshal(map[string]any{"component": component, "expect_version": target})
+	fields := map[string]any{"component": component, "expect_version": target}
+	if force {
+		fields["force"] = true
+	}
+	body, _ := json.Marshal(fields)
 	resp, err := c.Raw(ctx, &api.Request{Method: http.MethodPost, Path: base + "/rollback", Body: body, Timeout: rollbackTimeout})
 	req := &heldReq{what: "roll back " + name + " (" + component + ") of " + ref + " to " + target, device: id, match: matchRollback(component, target)}
 	if ok, herr := e.held(ctx, c, hf, req, err); ok {
@@ -89,6 +94,9 @@ func (e *Env) rollbackCmd(ctx context.Context, df *docFlags, hf *heldFlags, to s
 	if err != nil {
 		var ae *api.Error
 		if errors.As(err, &ae) && ae.Status == http.StatusConflict {
+			if ae.Code == api_device.ReasonWorkloadHold {
+				return &exitErr{code: exitConflict, err: fmt.Errorf("rollback refused: the workload holds updates (%s). Try again when it lets go, or use --force to interrupt it", orDash(ae.Detail))}
+			}
 			return &exitErr{code: exitConflict, err: fmt.Errorf("rollback refused: %s", reasonLine(ae.Code, ae.Detail))}
 		}
 		return docAPIError(err, "roll back "+name+" of device "+dev)

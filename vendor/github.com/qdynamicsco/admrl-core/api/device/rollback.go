@@ -12,6 +12,8 @@ type RollbackOptions struct {
 	// ExpectVersion is the version the operator expects to land on. The
 	// device refuses when its rollback target differs. Empty accepts any.
 	ExpectVersion string `json:"expectVersion,omitempty" cbor:"2,keyasint,omitempty"`
+	// Force rolls back although a service holds updates (ReasonWorkloadHold).
+	Force bool `json:"force,omitempty" cbor:"3,keyasint,omitempty"`
 }
 
 // Rollback reply statuses.

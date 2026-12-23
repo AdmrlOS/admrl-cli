@@ -338,6 +338,7 @@ func (svc Service) wire(name string) (container.Service, error) {
 		Systemd:            svc.Systemd,
 		Wifi:               svc.Wifi,
 		GPURuntime:         svc.GPURuntime,
+		UpdateHold:         svc.UpdateHold,
 	}
 	f := "spec.services." + name
 	for _, m := range svc.Mounts {

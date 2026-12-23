@@ -165,6 +165,8 @@ type Service struct {
 	Wifi string `bson:"wifi,omitempty" json:"wifi,omitempty" enums:"read,config" example:"read"`
 	// Override the configuration GPU runtime for this service: admrl (Admiral Runtime) or cuda (Standard CUDA). Empty inherits options.gpuRuntime (default Admiral Runtime). Compose: x-admrl.gpuRuntime.
 	GPURuntime string `bson:"gpuRuntime,omitempty" json:"gpuRuntime,omitempty" enums:"admrl,cuda" example:"admrl"`
+	// Let the workload tell the agent when the device must not restart or replace it, for example while a robot is on a mission. Updates install and wait. Compose: x-admrl.updateHold.
+	UpdateHold bool `bson:"updateHold,omitempty" json:"updateHold,omitempty"`
 }
 
 // ServicePort publishes a container port of one service.

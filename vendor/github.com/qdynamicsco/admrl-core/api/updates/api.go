@@ -104,6 +104,11 @@ type SystemState struct {
 	BoardDTBSHA256  string         `json:"board_dtb_sha256,omitempty" cbor:"7,keyasint,omitempty"`
 	BoardDispatch   *BoardDispatch `json:"board_dispatch,omitempty" cbor:"8,keyasint,omitempty"`
 	BoardActiveSlot string         `json:"board_active_slot,omitempty" cbor:"9,keyasint,omitempty"`
+
+	// UpdateHold names the service and its reason ("nav: mission in progress")
+	// while an installed update waits to restart because a service holds
+	// updates. Empty when nothing waits.
+	UpdateHold string `json:"update_hold,omitempty" cbor:"10,keyasint,omitempty"`
 }
 
 type UpdateManifest struct {

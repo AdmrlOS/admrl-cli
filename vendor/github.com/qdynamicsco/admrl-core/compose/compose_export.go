@@ -784,6 +784,9 @@ func (e *composeExporter) service(s *ConfigurationSpec, name string, svc Service
 	if svc.GPURuntime != "" {
 		x.add("gpuRuntime", strNode(svc.GPURuntime))
 	}
+	if svc.UpdateHold {
+		x.add("updateHold", boolNode(true))
+	}
 	if svc.ProcessDefaults == container.ProcessDefaultsRoot {
 		x.add("processDefaults", strNode(container.ProcessDefaultsRoot))
 	}

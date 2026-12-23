@@ -237,6 +237,10 @@ type Service struct {
 	// forces Admiral Runtime, and GPURuntimeCUDA ("cuda") runs stock CUDA.
 	// Compose: x-admrl.gpuRuntime.
 	GPURuntime string `json:"gpuRuntime,omitempty" cbor:"43,keyasint,omitempty,omitzero"`
+	// UpdateHold lets the service tell the agent, over its agent socket, that
+	// the device must not restart or replace the workload now (a robot on a
+	// mission). Compose: x-admrl.updateHold.
+	UpdateHold bool `json:"updateHold,omitempty" cbor:"44,keyasint,omitempty,omitzero"`
 }
 
 // Wifi access levels (Service.Wifi). WifiConfig includes WifiRead.

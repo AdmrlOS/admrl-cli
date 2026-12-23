@@ -151,6 +151,7 @@ type rolloutCreateFlags struct {
 	s                strategyFlags
 	dry, watch       bool
 	rollback, to     string
+	force            bool
 }
 
 func (f *rolloutCreateFlags) bind(fs *pflag.FlagSet) {
@@ -167,13 +168,14 @@ func (f *rolloutCreateFlags) bind(fs *pflag.FlagSet) {
 	fs.BoolVar(&f.watch, "watch", false, "follow the rollout after creating it")
 	fs.StringVar(&f.rollback, "rollback", "", "roll the fleet's devices back instead of a configuration rollout: system (other A/B slot) or agent (previous agent binary)")
 	fs.StringVar(&f.to, "to", "", "with --rollback: the version every device must land on (default: any)")
+	fs.BoolVar(&f.force, "force", false, "with --rollback: roll back devices even while their workload holds updates")
 }
 
 func (e *Env) rolloutCreate(ctx context.Context, f *rolloutCreateFlags) error {
 	df, s := &f.df, f.s
 	var err error
 	if f.file == "" {
-		return usageErr("usage: admrl rollout create -f <file|-> [--rollback system|agent [--to VERSION]] [strategy flags]")
+		return usageErr("usage: admrl rollout create -f <file|-> [--rollback system|agent [--to VERSION] [--force]] [strategy flags]")
 	}
 	component := ""
 	if f.rollback != "" {
@@ -185,6 +187,8 @@ func (e *Env) rolloutCreate(ctx context.Context, f *rolloutCreateFlags) error {
 		}
 	} else if f.to != "" {
 		return usageErr("--to needs --rollback")
+	} else if f.force {
+		return usageErr("--force needs --rollback")
 	}
 	if err := s.validate(); err != nil {
 		return err
@@ -250,6 +254,9 @@ func (e *Env) rolloutCreate(ctx context.Context, f *rolloutCreateFlags) error {
 			spec := map[string]any{"component": component}
 			if f.to != "" {
 				spec["to_version"] = f.to
+			}
+			if f.force {
+				spec["force"] = true
 			}
 			req["rollback_spec"] = spec
 		}
@@ -447,7 +454,7 @@ func phaseLevel(phase string) string {
 		return "ok"
 	case "failed", "cancelled", "canceled", "rolled_back":
 		return "error"
-	case "waiting_online", "unknown", "paused", "stuck", "pending", "progressing", "waiting_approval":
+	case "waiting_online", "unknown", "paused", "stuck", "pending", "progressing", "waiting_approval", "waiting_hold":
 		return "warn"
 	}
 	return "info"

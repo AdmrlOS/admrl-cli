@@ -149,3 +149,41 @@ func TestRollbackTimeoutExceedsBackendWait(t *testing.T) {
 		t.Fatalf("rollbackTimeout = %v, want 75s", rollbackTimeout)
 	}
 }
+
+func TestRollbackDuringUpdateHold(t *testing.T) {
+	d := newDocAPI(t)
+	path := "/v1/devices/" + testDevice + "/rollback"
+	d.json("POST "+path, 409, map[string]any{"status": "refused", "reason": "workload_hold", "detail": "nav: on a mission"})
+	code, _, e := cli(t, "rollback", "device", testDevice, "system", "--to", "2.3.1", "--yes")
+	if code != 3 || !strings.Contains(e, "nav: on a mission") || !strings.Contains(e, "--force") {
+		t.Fatalf("held: %d %s", code, e)
+	}
+	if _, sent := bodyJSON(t, d.one("POST", path).Body)["force"]; sent {
+		t.Error("force sent without --force")
+	}
+
+	d.json("POST "+path, 202, map[string]any{"status": "accepted"})
+	if code, _, e := cli(t, "rollback", "device", testDevice, "system", "--to", "2.3.1", "--force", "--yes"); code != 0 {
+		t.Fatalf("forced: %d %s", code, e)
+	}
+	rs := d.requests("POST", path)
+	if bodyJSON(t, rs[len(rs)-1].Body)["force"] != true {
+		t.Error("--force was not sent")
+	}
+}
+
+func TestRolloutCreateRollbackForce(t *testing.T) {
+	d := newDocAPI(t)
+	d.json("POST /v1/rollouts", 201, map[string]any{"data": map[string]any{"id": testRollout, "status": "in_progress"}})
+	f := writeFleetFile(t, "latest")
+	if code, _, e := cli(t, "rollout", "create", "-f", f, "--rollback", "system", "--force"); code != 0 {
+		t.Fatalf("%d %s", code, e)
+	}
+	spec, _ := bodyJSON(t, d.one("POST", "/v1/rollouts").Body)["rollback_spec"].(map[string]any)
+	if spec["force"] != true {
+		t.Errorf("rollback_spec = %v", spec)
+	}
+	if code, _, _ := cli(t, "rollout", "create", "-f", f, "--force"); code != 2 {
+		t.Errorf("--force without --rollback: exit %d, want 2", code)
+	}
+}

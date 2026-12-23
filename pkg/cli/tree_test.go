@@ -127,7 +127,7 @@ func TestEveryDocumentedInvocationResolves(t *testing.T) {
 			"--no-capture", "--yes", "--dry-run"}, "admrl onboard", []string{"token", "api", "disk", "stage", "handoff", "no-capture", "yes", "dry-run"}, 0},
 		{[]string{"state", "device", "edge-1", "--live"}, "admrl state device", []string{"live"}, 1},
 		{[]string{"probe", "device", "edge-1", "--section", "network", "--timeout", "20s"}, "admrl probe device", []string{"section", "timeout"}, 1},
-		{[]string{"rollback", "device", "edge-1", "system", "--to", "1.2", "--yes"}, "admrl rollback device", []string{"to", "yes"}, 2},
+		{[]string{"rollback", "device", "edge-1", "system", "--to", "1.2", "--force", "--yes"}, "admrl rollback device", []string{"to", "force", "yes"}, 2},
 		{[]string{"rollback", "device", "edge-1", "agent"}, "admrl rollback device", nil, 2},
 		{[]string{"rollout", "create", "-f", "fleet.yaml", "--canary", "1", "--max-in-flight", "50", "--max-unavailable", "2",
 			"--failure-threshold", "0.1", "--progress-deadline", "30m", "--name", "n", "--dry-run", "--watch"}, "admrl rollout create",

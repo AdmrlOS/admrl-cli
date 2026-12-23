@@ -102,6 +102,10 @@ func ApplyComposeCarryOver(res *ComposeResult, base *ConfigurationSpec, baseVers
 			svc.Wifi = bs.Wifi
 			carry(p + "wifi")
 		}
+		if bs.UpdateHold && !svc.UpdateHold {
+			svc.UpdateHold = true
+			carry(p + "updateHold")
+		}
 		if bs.GPURuntime != "" && svc.GPURuntime == "" {
 			svc.GPURuntime = bs.GPURuntime
 			carry(p + "gpuRuntime")

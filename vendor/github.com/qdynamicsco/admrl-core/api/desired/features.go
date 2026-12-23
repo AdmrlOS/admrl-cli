@@ -39,6 +39,7 @@ const (
 	FeatureConfigs            = "configs"             // Configs (amended D6)
 	FeatureSystemd            = "systemd"             // Systemd (device onboard)
 	FeatureWifi               = "wifi"                // Wifi (workload Wi-Fi socket)
+	FeatureUpdateHold         = "update.hold"         // UpdateHold (workload agent socket)
 	FeatureEnvelope           = "envelope"            // verifies signed envelopes, api/envelope (not a service feature)
 	FeatureBootloaderPolicy   = "bootloader.policy"   // DevicePolicy.Bootloader (not a service feature)
 )
@@ -56,7 +57,7 @@ func KnownFeatures() []string {
 		FeatureInit, FeatureIPCShare, FeatureLabels, FeatureLimitsCPU, FeatureLimitsMemLow, FeatureLimitsPids,
 		FeatureLimitsShm, FeatureLimitsSysctls, FeatureLimitsUlimits, FeatureNetDNS, FeatureNetNames,
 		FeatureProcessArgs, FeatureProcessUser, FeatureRestartMax, FeatureSecurityCaps,
-		FeatureSecurityPrivileged, FeatureSSHSupportKeys, FeatureStop, FeatureSystemd, FeatureWifi,
+		FeatureSecurityPrivileged, FeatureSSHSupportKeys, FeatureStop, FeatureSystemd, FeatureUpdateHold, FeatureWifi,
 	}
 }
 
@@ -136,6 +137,7 @@ func ServiceFeatures(svc container.Service) []string {
 	add(len(svc.Configs) > 0, FeatureConfigs)
 	add(svc.Systemd, FeatureSystemd)
 	add(svc.Wifi != "", FeatureWifi)
+	add(svc.UpdateHold, FeatureUpdateHold)
 	return sortedSet(set)
 }
 

@@ -44,6 +44,7 @@ type composeServiceXAdmrl struct {
 	Systemd              bool                `json:"systemd,omitempty"`
 	Wifi                 string              `json:"wifi,omitempty"`
 	GPURuntime           string              `json:"gpuRuntime,omitempty"`
+	UpdateHold           bool                `json:"updateHold,omitempty"`
 	ProcessDefaults      string              `json:"processDefaults,omitempty"`
 	OnUnhealthy          string              `json:"onUnhealthy,omitempty"`
 	MountOptions         map[string][]string `json:"mountOptions,omitempty"`
