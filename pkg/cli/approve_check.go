@@ -395,6 +395,9 @@ func describeSystem(d *decoded, s *desired.SystemSpec) {
 	if s.Bluetooth != "" {
 		add("system bluetooth %s", s.Bluetooth)
 	}
+	if s.Header != "" {
+		add("system pin header %s", s.Header)
+	}
 	if s.Hostname != "" {
 		add("system hostname %s", s.Hostname)
 	}

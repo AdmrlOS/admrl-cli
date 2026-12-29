@@ -321,6 +321,15 @@ type System struct {
 	// PowerModePending is the saved power mode that only takes effect on the
 	// next boot (it differs from PowerMode); "" when none is waiting.
 	PowerModePending string `json:"powerModePending,omitempty" cbor:"15,keyasint,omitempty"`
+	// Header is the header functions that are on, in the form of
+	// desired.SystemSpec.Header ("none" when all are off).
+	Header string `json:"header,omitempty" cbor:"16,keyasint,omitempty"`
+	// HeaderPending is the saved header setting that takes effect at the
+	// next boot; "" when none is waiting.
+	HeaderPending string `json:"headerPending,omitempty" cbor:"17,keyasint,omitempty"`
+	// HeaderFunctions lists what this board and OS offer; nil when the board
+	// or the OS has no header setting.
+	HeaderFunctions []desired.HeaderFunction `json:"headerFunctions,omitempty" cbor:"18,keyasint,omitempty"`
 }
 
 // ThermalZone is one /sys/class/thermal zone.

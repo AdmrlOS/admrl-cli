@@ -200,6 +200,10 @@ type SystemSpec struct {
 	// Board is the board assignment the device must hold in /app/board.json.
 	// Nil leaves it as is. Key 6 is the retired Timezone: never reuse it.
 	Board *device.BoardAssignment `json:"board,omitempty" cbor:"10,keyasint,omitempty"`
+	// Header is the function setting of the board's pin header: "default",
+	// "none" or function names joined by commas (header.go). It takes effect
+	// at the next boot. Boards without header functions ignore it.
+	Header string `json:"header,omitempty" cbor:"11,keyasint,omitempty"`
 }
 
 // UpdatesSpec pins or channels OS updates.
