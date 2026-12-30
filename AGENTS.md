@@ -58,10 +58,10 @@ Environment the CLI reads (from `README.md` and the code):
 make build    # CGO_ENABLED=0, -trimpath, version ldflags -> bin/admrl
 make test     # go test -race ./...
 make vet      # go vet ./...
-make dist     # darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64 -> dist/, each with the matching Linux assembler embedded
+make dist     # darwin/arm64, darwin/amd64, linux/amd64, linux/arm64, windows/amd64 -> dist/, each with the matching Linux assembler embedded; also SHA256SUMS and the SBOM admrl.cdx.json
 ```
 
-CI (`.github/workflows/ci.yaml`, `GOFLAGS=-mod=vendor`, `GOPROXY=off`): `gofmt -l cmd internal pkg` must be empty, `go vet ./...`, `go test -race -count=1 ./...`, `staticcheck ./...`, `gosec -quiet ./...`, `govulncheck ./...`, `make dist`. `go mod tidy -diff` is a local release gate, not CI. Vendored modules include modules that are not publicly fetchable; always build with `-mod=vendor`.
+CI (`.github/workflows/ci.yaml`, `GOFLAGS=-mod=vendor`, `GOPROXY=off`): `gofmt -l cmd internal pkg` must be empty, `go vet ./...`, `go test -race -count=1 ./...`, `staticcheck ./...`, `gosec` (a finding not listed in `.github/gosec-baseline.txt` fails), `govulncheck ./...`, `make dist`, `.github/check-pins.sh`, `.github/check-secrets.sh`. `go mod tidy -diff` is a local release gate, not CI. Vendored modules include modules that are not publicly fetchable; always build with `-mod=vendor`.
 
 Gated tests: `ADMRL_TEST_BINARY=<path>` runs `installed_binary_test.go` against a built binary; onboard loop tests need `ADMRL_ONBOARD_LOOP_TEST=1` and root; `ADMRL_CORE_DEVSYNC=<dir>` points the devsync drift test at an admrl-core checkout (it skips otherwise). `ADMRL_BUILD_ENGINE_TEST=1` builds the real tools image with docker or podman and runs `admrl build` in it against a stub assembler (`pkg/cli/build_engine_unix_test.go`). A plain `go build` has no embedded assembler; its `admrl build` explains that and exits 1, so ship only `make build`/`make dist` binaries.
 

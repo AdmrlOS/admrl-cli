@@ -167,6 +167,8 @@ type Service struct {
 	GPURuntime string `bson:"gpuRuntime,omitempty" json:"gpuRuntime,omitempty" enums:"admrl,cuda" example:"admrl"`
 	// Let the workload tell the agent when the device must not restart or replace it, for example while a robot is on a mission. Updates install and wait. Compose: x-admrl.updateHold.
 	UpdateHold bool `bson:"updateHold,omitempty" json:"updateHold,omitempty"`
+	// Stop every process of the service from gaining rights through a setuid program or file capabilities, such as sudo. Compose: security_opt no-new-privileges.
+	NoNewPrivileges bool `bson:"noNewPrivileges,omitempty" json:"noNewPrivileges,omitempty"`
 }
 
 // ServicePort publishes a container port of one service.

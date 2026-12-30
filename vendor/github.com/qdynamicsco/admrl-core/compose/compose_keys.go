@@ -62,7 +62,7 @@ var composeKeyTable = []ComposeKey{
 	{Key: "privileged", Action: ComposeNew, Field: "privileged", Feature: desired.FeatureSecurityPrivileged},
 	{Key: "cap_add", Action: ComposeNew, Field: "capAdd", Feature: desired.FeatureSecurityCaps},
 	{Key: "cap_drop", Action: ComposeNew, Field: "capDrop", Feature: desired.FeatureSecurityCaps},
-	{Key: "security_opt", Action: ComposeRefuse, Hint: "only no-new-privileges:true is accepted (and ignored: it is the default)"},
+	{Key: "security_opt", Action: ComposeNew, Field: "noNewPrivileges", Feature: desired.FeatureSecurityNoNewPrivs, Hint: "only no-new-privileges is accepted"},
 	{Key: "network_mode", Action: ComposeMap, Field: "network.mode", Hint: "host applies to the whole set; none, service: and container: are refused"},
 	{Key: "networks", Action: ComposeNew, Field: "aliases", Feature: desired.FeatureNetNames, Hint: "every service joins the one set network; only aliases are kept"},
 	{Key: "links", Action: ComposeRefuse, Hint: "services reach each other by service name; remove links"},

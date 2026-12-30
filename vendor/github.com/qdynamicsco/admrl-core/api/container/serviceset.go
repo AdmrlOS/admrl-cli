@@ -241,6 +241,10 @@ type Service struct {
 	// the device must not restart or replace the workload now (a robot on a
 	// mission). Compose: x-admrl.updateHold.
 	UpdateHold bool `json:"updateHold,omitempty" cbor:"44,keyasint,omitempty,omitzero"`
+	// NoNewPrivileges stops every process of the service from gaining rights
+	// through a setuid program or file capabilities (sudo, ping).
+	// Compose: security_opt no-new-privileges.
+	NoNewPrivileges bool `json:"noNewPrivileges,omitempty" cbor:"45,keyasint,omitempty,omitzero"`
 }
 
 // Wifi access levels (Service.Wifi). WifiConfig includes WifiRead.

@@ -671,6 +671,9 @@ func (e *composeExporter) service(s *ConfigurationSpec, name string, svc Service
 	if len(svc.CapDrop) > 0 {
 		m.add("cap_drop", flowSeq(svc.CapDrop))
 	}
+	if svc.NoNewPrivileges {
+		m.add("security_opt", flowSeq([]string{"no-new-privileges:true"}))
+	}
 	if svc.ReadOnlyRoot {
 		m.add("read_only", boolNode(true))
 	}

@@ -722,16 +722,11 @@ func (e *Env) rolloutCmd() *cobra.Command {
 			"out to the fleet's devices in stages: --canary devices first, then up to --max-in-flight at",
 			"a time, pausing when too many fail or get stuck.",
 			"",
-			"--soak keeps the converged canary running for a while before the rest follow. Each --gate",
-			"names an alert rule: if it fires on a canary device during the soak the rollout pauses, and",
-			"'admrl rollout resume' accepts what fired and continues. Gates need --soak.",
-			"",
 			"With --rollback system|agent the fleet's devices are rolled back instead (system: the other",
 			"A/B slot; agent: the previous agent binary) and no spec.configuration is needed."),
 		Example: lines(
 			"  admrl rollout create -f fleet.yaml --canary 1 --max-in-flight 50 --max-unavailable 2",
 			"  admrl rollout create -f fleet.yaml --failure-threshold 0.1 --progress-deadline 30m --watch",
-			"  admrl rollout create -f fleet.yaml --soak 15m --gate <alert-rule-id> --watch",
 			"  admrl rollout create -f fleet.yaml --dry-run",
 			"  admrl rollout create -f fleet.yaml --rollback system --to 1.4.2"),
 		Args: posArgs(0, 0),
@@ -739,7 +734,6 @@ func (e *Env) rolloutCmd() *cobra.Command {
 	}
 	cf.bind(create.Flags())
 	enum(create, "rollback", "system", "agent")
-	enum(create, "on-gate-failure", "pause", "rollback")
 
 	var sf rolloutStatusFlags
 	status := &cobra.Command{

@@ -52,9 +52,6 @@ type strategyFlags struct {
 	canary, maxInFlight, maxUnavailable int
 	failureThreshold                    float64
 	progressDeadline                    time.Duration
-	soak                                time.Duration
-	gates                               []string
-	onGateFailure                       string
 }
 
 func (s strategyFlags) validate() error {
@@ -69,16 +66,6 @@ func (s strategyFlags) validate() error {
 		return usageErr("--failure-threshold is a fraction of admitted devices between 0 and 1 (e.g. 0.1)")
 	case s.progressDeadline <= 0:
 		return usageErr("--progress-deadline must be positive (e.g. 30m)")
-	case s.soak < 0:
-		return usageErr("--soak must be positive (e.g. 15m)")
-	case s.soak == 0 && len(s.gates) > 0:
-		return usageErr("--gate needs --soak: gates are watched while the canary soaks (e.g. --soak 15m)")
-	case s.onGateFailure != "" && len(s.gates) == 0:
-		return usageErr("--on-gate-failure needs --gate")
-	case s.onGateFailure != "" && s.onGateFailure != "pause" && s.onGateFailure != "rollback":
-		return usageErr("--on-gate-failure is pause or rollback")
-	case s.soak > 0 && s.canary == 0:
-		return usageErr("--soak needs a canary: set --canary to 1 or more")
 	}
 	return nil
 }
@@ -86,7 +73,7 @@ func (s strategyFlags) validate() error {
 // body is the strategy object of POST /rollouts. progressDeadline is sent
 // as a Go duration string and, additively, as whole seconds.
 func (s strategyFlags) body() map[string]any {
-	b := map[string]any{
+	return map[string]any{
 		"canary":                  s.canary,
 		"maxInFlight":             s.maxInFlight,
 		"maxUnavailable":          s.maxUnavailable,
@@ -94,20 +81,11 @@ func (s strategyFlags) body() map[string]any {
 		"progressDeadline":        s.progressDeadline.String(),
 		"progressDeadlineSeconds": int64(s.progressDeadline / time.Second),
 	}
-	if s.soak > 0 {
-		b["soak"] = s.soak.String()
-	}
-	if len(s.gates) > 0 {
-		b["gates"] = s.gates
-	}
-	if s.onGateFailure != "" {
-		b["onGateFailure"] = s.onGateFailure
-	}
-	return b
 }
 
 func (s strategyFlags) String() string {
-	return strategyString(s.body())
+	return fmt.Sprintf("canary %d, max in flight %d, max unavailable %d, failure threshold %s, progress deadline %s",
+		s.canary, s.maxInFlight, s.maxUnavailable, pct(s.failureThreshold), documents.ShortDuration(s.progressDeadline))
 }
 
 func pct(f float64) string {
@@ -184,9 +162,6 @@ func (f *rolloutCreateFlags) bind(fs *pflag.FlagSet) {
 	fs.IntVar(&f.s.maxUnavailable, "max-unavailable", 2, "pause when more admitted devices than this are unavailable (failed or stuck)")
 	fs.Float64Var(&f.s.failureThreshold, "failure-threshold", 0.1, "pause when failed/admitted exceeds this fraction")
 	fs.DurationVar(&f.s.progressDeadline, "progress-deadline", 30*time.Minute, "mark a device stuck after this long without progress")
-	fs.DurationVar(&f.s.soak, "soak", 0, "keep the converged canary running this long before the rest follow (default: no soak)")
-	fs.StringArrayVar(&f.s.gates, "gate", nil, "alert rule id that must stay quiet on the canary during --soak (repeatable)")
-	fs.StringVar(&f.s.onGateFailure, "on-gate-failure", "", "when a gate fires: pause (default) or rollback (configuration rollouts only)")
 	fs.StringVar(&f.name, "name", "", "rollout name (default: derived from the fleet and version)")
 	fs.StringVar(&f.desc, "description", "", "rollout description")
 	fs.BoolVar(&f.dry, "dry-run", false, "show the per-device render diff (rollout preview), create nothing")
@@ -217,9 +192,6 @@ func (e *Env) rolloutCreate(ctx context.Context, f *rolloutCreateFlags) error {
 	}
 	if err := s.validate(); err != nil {
 		return err
-	}
-	if component != "" && s.onGateFailure == "rollback" {
-		return usageErr("--on-gate-failure rollback applies to configuration rollouts only")
 	}
 	b, err := e.readFile(f.file)
 	if err != nil {
@@ -320,10 +292,6 @@ func (e *Env) rolloutCreate(ctx context.Context, f *rolloutCreateFlags) error {
 		}
 		fmt.Fprintln(e.stdout, line+")")
 		fmt.Fprintf(e.stdout, "  strategy: %s\n", s)
-		if kept, _ := data["strategy"].(map[string]any); s.soak > 0 && str(kept, "soak") == "" {
-			return fmt.Errorf("this server does not support --soak: rollout %s started without one and nothing watches the canary; "+
-				"stop it with '%s rollout pause %s'", orDash(id), e.name(), orDash(id))
-		}
 	}
 	if f.watch && !f.dry && lastID != "" {
 		return e.watchRollout(ctx, c, lastID)
@@ -458,20 +426,6 @@ func strategyString(v any) string {
 	if d := deadlineString(field(m, "progressDeadline", "progress_deadline")); d != "" {
 		parts = append(parts, "progress deadline "+d)
 	}
-	if d := deadlineString(m["soak"]); d != "" {
-		parts = append(parts, "soak "+d)
-	}
-	if g, n := m["gates"], 0; g != nil {
-		switch x := g.(type) {
-		case []any:
-			n = len(x)
-		case []string:
-			n = len(x)
-		}
-		if n > 0 {
-			parts = append(parts, fmt.Sprintf("gates %d (on failure %s)", n, orDefault(str(m, "onGateFailure"), "pause")))
-		}
-	}
 	return strings.Join(parts, ", ")
 }
 
@@ -546,40 +500,9 @@ func (e *Env) printRolloutSummary(r map[string]any) {
 	if s := strategyString(r["strategy"]); s != "" {
 		fmt.Fprintf(out, "Strategy:  %s\n", s)
 	}
-	if t := str(r, "soakEndsAt"); t != "" {
-		fmt.Fprintf(out, "Soak:      ends %s\n", t)
-	}
-	for _, g := range gateLines(r) {
-		fmt.Fprintf(out, "Gate:      %s\n", g)
-	}
 	if c := parseCounts(r); c.ok {
 		fmt.Fprintf(out, "Devices:   %s\n", c)
 	}
-}
-
-// gateLines is what the soak found on the canary, one line per finding. A
-// healthy rule or canary has none.
-func gateLines(r map[string]any) []string {
-	rows, _ := r["gateResults"].([]any)
-	var out []string
-	for _, v := range rows {
-		g, ok := v.(map[string]any)
-		if !ok {
-			continue
-		}
-		line := orDash(str(g, "state"))
-		if n := firstStr(g, "ruleName", "ruleId"); n != "" {
-			line = n + " " + line
-		}
-		if d := str(g, "deviceId"); d != "" {
-			line += " on " + d
-		}
-		if d := str(g, "detail"); d != "" {
-			line += ": " + d
-		}
-		out = append(out, line)
-	}
-	return out
 }
 
 // rolloutStatusFlags are the flags of `rollout status`.
@@ -715,8 +638,6 @@ type rolloutWatch struct {
 	status string
 	paused string
 	footer string
-	soak   string
-	gates  map[string]bool
 }
 
 func (w *rolloutWatch) stamp() string { return w.e.now().Format(time.RFC3339) }
@@ -810,28 +731,8 @@ func (w *rolloutWatch) rollout(m map[string]any, seed bool) bool {
 		w.status = st
 	}
 	w.paused = pr
-	w.soaking(m, seed)
 	w.setFooter(parseCounts(m))
 	return terminalStatus(w.status)
-}
-
-// soaking prints when the soak starts and each new gate finding.
-func (w *rolloutWatch) soaking(m map[string]any, seed bool) {
-	if t := str(m, "soakEndsAt"); t != "" && t != w.soak {
-		w.soak = t
-		if !seed {
-			w.println(fmt.Sprintf("%s  %-20s canary soaking until %s", w.stamp(), "rollout", t))
-		}
-	}
-	for _, g := range gateLines(m) {
-		if w.gates[g] {
-			continue
-		}
-		w.gates[g] = true
-		if !seed {
-			w.println(fmt.Sprintf("%s  %-20s %s", w.stamp(), "gate", g))
-		}
-	}
 }
 
 func (w *rolloutWatch) finish() error {
@@ -885,7 +786,7 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 }
 
 func (e *Env) watchRollout(ctx context.Context, c *api.Client, id string) error {
-	w := &rolloutWatch{e: e, p: e.palette(), tty: e.isTTY(), names: map[string]string{}, phases: map[string]string{}, gates: map[string]bool{}}
+	w := &rolloutWatch{e: e, p: e.palette(), tty: e.isTTY(), names: map[string]string{}, phases: map[string]string{}}
 	r, err := fetchRollout(ctx, c, id)
 	if err != nil {
 		return err
@@ -900,7 +801,6 @@ func (e *Env) watchRollout(ctx context.Context, c *api.Client, id string) error 
 	}
 	w.status = str(r, "status")
 	w.paused = fieldStr(r, "pausedReason", "paused_reason")
-	w.soaking(r, true)
 	if terminalStatus(w.status) {
 		return w.finish()
 	}

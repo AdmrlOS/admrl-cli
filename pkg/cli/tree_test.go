@@ -133,8 +133,6 @@ func TestEveryDocumentedInvocationResolves(t *testing.T) {
 			"--failure-threshold", "0.1", "--progress-deadline", "30m", "--name", "n", "--dry-run", "--watch"}, "admrl rollout create",
 			[]string{"filename", "canary", "max-in-flight", "max-unavailable", "failure-threshold", "progress-deadline", "name", "dry-run", "watch"}, 0},
 		{[]string{"rollout", "create", "-f", "fleet.yaml", "--rollback", "system", "--to", "v"}, "admrl rollout create", []string{"rollback", "to"}, 0},
-		{[]string{"rollout", "create", "-f", "fleet.yaml", "--soak", "15m", "--gate", "a", "--gate", "b", "--on-gate-failure", "rollback"}, "admrl rollout create",
-			[]string{"soak", "gate", "on-gate-failure"}, 0},
 		{[]string{"rollout", "status", "r1", "--watch", "-o", "json"}, "admrl rollout status", []string{"watch", "output"}, 1},
 		{[]string{"rollout", "status", "r1", "-w"}, "admrl rollout status", []string{"watch"}, 1},
 		{[]string{"rollout", "get", "r1"}, "admrl rollout status", nil, 1},

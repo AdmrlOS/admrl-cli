@@ -36,6 +36,7 @@ dist:
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -tags admrl_assembler -trimpath -ldflags '$(LDFLAGS)' \
 			-o dist/admrl-$$os-$$arch$$ext ./cmd/admrl || exit 1; \
 	done
+	go run ./internal/tools/distmeta -version '$(VERSION)' -date '$(DATE)' -assembler $(ASSEMBLER).gz dist
 
 clean:
 	rm -rf bin dist $(dir $(ASSEMBLER))

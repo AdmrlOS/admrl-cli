@@ -77,7 +77,7 @@ func (c *composeConv) service(p string, raw map[string]any) (Service, bool) {
 }
 
 // refusedHandled covers the refused keys with accepted values (build with
-// image, scale 1, security_opt no-new-privileges).
+// image, scale 1).
 func (c *composeConv) refusedHandled(s *svcConv, k, kp string, v any, raw map[string]any) bool {
 	switch k {
 	case "env_file":
@@ -92,21 +92,6 @@ func (c *composeConv) refusedHandled(s *svcConv, k, kp string, v any, raw map[st
 		if n, _ := c.scalar(kp, v); n == "1" {
 			return true
 		}
-	case "security_opt":
-		list, ok := v.([]any)
-		if !ok {
-			return false
-		}
-		for i, e := range list {
-			o, _ := c.scalar(fmt.Sprintf("%s[%d]", kp, i), e)
-			switch strings.ReplaceAll(o, "=", ":") {
-			case "no-new-privileges", "no-new-privileges:true":
-				c.warnf(fmt.Sprintf("%s[%d]", kp, i), "ignored: services never gain new privileges")
-			default:
-				c.errorf(fmt.Sprintf("%s[%d]", kp, i), "security_opt %q is not supported (only no-new-privileges:true)", o)
-			}
-		}
-		return true
 	}
 	return false
 }
@@ -174,6 +159,16 @@ func (c *composeConv) serviceKey(s *svcConv, k, kp string, v any) {
 		}
 	case "networks":
 		c.networks(s, kp, v)
+	case "security_opt":
+		for i, o := range c.stringList(kp, v) {
+			switch strings.ReplaceAll(o, "=", ":") {
+			case "no-new-privileges", "no-new-privileges:true":
+				svc.NoNewPrivileges = true
+			case "no-new-privileges:false":
+			default:
+				c.errorf(fmt.Sprintf("%s[%d]", kp, i), "security_opt %q is not supported (only no-new-privileges)", o)
+			}
+		}
 	case "read_only":
 		svc.ReadOnlyRoot = composeBool(v)
 	case "secrets":
