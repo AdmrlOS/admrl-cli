@@ -92,6 +92,28 @@ func TestRolloutCreate(t *testing.T) {
 		t.Errorf("derived name = %v", b["name"])
 	}
 
+	if _, ok := st["soak"]; ok {
+		t.Errorf("a soak nobody asked for: %v", st)
+	}
+
+	// A server that ignores the soak is an error, not a silent plain rollout.
+	if code, _, e := cli(t, "rollout", "create", "-f", f, "--soak", "15m"); code != 1 || !strings.Contains(e, "does not support --soak") {
+		t.Errorf("ignored soak: %d %s", code, e)
+	}
+
+	// A soak with gates.
+	d.json("POST /v1/rollouts", 201, map[string]any{"message": "Rollout created",
+		"data": map[string]any{"id": testRollout, "status": "in_progress", "strategy": map[string]any{"canary": 1, "soak": "15m0s"}}})
+	code, out, e = cli(t, "rollout", "create", "-f", f, "--soak", "15m", "--gate", "r1", "--gate", "r2", "--on-gate-failure", "rollback")
+	if code != 0 || !strings.Contains(out, "progress deadline 30m, soak 15m, gates 2 (on failure rollback)") {
+		t.Fatalf("soak: %d %s\n%s", code, e, out)
+	}
+	rs = d.requests("POST", "/v1/rollouts")
+	st, _ = bodyJSON(t, rs[len(rs)-1].Body)["strategy"].(map[string]any)
+	if g, _ := st["gates"].([]any); st["soak"] != "15m0s" || len(g) != 2 || g[1] != "r2" || st["onGateFailure"] != "rollback" {
+		t.Errorf("soak strategy = %v", st)
+	}
+
 	// --watch follows the created rollout.
 	d.json("GET /v1/rollouts/"+testRollout, 200, rolloutBody("completed", nil))
 	d.rolloutDevices()
@@ -107,6 +129,12 @@ func TestRolloutCreateErrors(t *testing.T) {
 		{"rollout", "create", "-f", f, "--failure-threshold", "1.5"},
 		{"rollout", "create", "-f", f, "--max-in-flight", "0"},
 		{"rollout", "create", "-f", f, "--progress-deadline", "0s"},
+		{"rollout", "create", "-f", f, "--soak", "-1m"},
+		{"rollout", "create", "-f", f, "--soak", "15m", "--canary", "0"},
+		{"rollout", "create", "-f", f, "--gate", "r1"},
+		{"rollout", "create", "-f", f, "--soak", "15m", "--on-gate-failure", "pause"},
+		{"rollout", "create", "-f", f, "--soak", "15m", "--gate", "r1", "--on-gate-failure", "explode"},
+		{"rollout", "create", "-f", f, "--rollback", "system", "--soak", "15m", "--gate", "r1", "--on-gate-failure", "rollback"},
 		{"rollout", "create", "-f", writeFleetFile(t, "latest")},
 		{"rollout", "create"},
 		{"rollout", "frobnicate"},
@@ -320,6 +348,36 @@ data: {"deviceId":"`+testDevice+`","phase":"failed"}`,
 	assertCommon(t, r)
 	if r.Header.Get("Accept") != "text/event-stream" {
 		t.Errorf("Accept = %q", r.Header.Get("Accept"))
+	}
+}
+
+func TestRolloutSoakIsShown(t *testing.T) {
+	d := newDocAPI(t)
+	r := rolloutBody("paused", nil)
+	m := r["data"].(map[string]any)
+	m["pausedReason"], m["soakEndsAt"] = "gate_failed", "2026-10-05T01:15:00Z"
+	m["strategy"].(map[string]any)["soak"], m["strategy"].(map[string]any)["gates"] = "15m0s", []any{"r1"}
+	m["gateResults"] = []any{map[string]any{"ruleId": "r1", "ruleName": "High CPU", "deviceId": testDevice, "state": "firing", "detail": "97 > 90"}}
+	d.json("GET /v1/rollouts/"+testRollout, 200, r)
+	d.rolloutDevices()
+	code, out, e := cli(t, "rollout", "status", testRollout)
+	for _, want := range []string{"Paused:    gate_failed", "soak 15m, gates 1 (on failure pause)",
+		"Soak:      ends 2026-10-05T01:15:00Z", "Gate:      High CPU firing on " + testDevice + ": 97 > 90"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("exit %d %s: missing %q in:\n%s", code, e, want, out)
+		}
+	}
+
+	// --watch prints the soak and each finding once.
+	d.json("GET /v1/rollouts/"+testRollout, 200, rolloutBody("in_progress", nil))
+	gate := `"soakEndsAt":"2026-10-05T01:15:00Z","gateResults":[{"ruleId":"r1","ruleName":"High CPU","deviceId":"d1","state":"firing"}]`
+	d.on("GET /v1/rollouts/"+testRollout+"/stream", sseHandler(
+		"event: rollout\ndata: {\"status\":\"in_progress\",\"soakEndsAt\":\"2026-10-05T01:15:00Z\"}",
+		"event: rollout\ndata: {\"status\":\"paused\",\"pausedReason\":\"gate_failed\","+gate+"}",
+		"event: rollout\ndata: {\"status\":\"cancelled\","+gate+"}"))
+	_, out, _ = cli(t, "rollout", "status", testRollout, "--watch")
+	if strings.Count(out, "canary soaking until 2026-10-05T01:15:00Z") != 1 || strings.Count(out, "High CPU firing on d1") != 1 {
+		t.Errorf("watch:\n%s", out)
 	}
 }
 
