@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -889,14 +890,14 @@ func (e *Env) forEachDoc(ctx context.Context, df *docFlags, file string, fn func
 
 // ---- move / override (merge-patch) ----
 
-func patchDoc(ctx context.Context, c *api.Client, plural, id string, patch map[string]any, what string) (*documents.Document, error) {
+func patchDoc(ctx context.Context, c *api.Client, plural, id string, patch map[string]any, header http.Header, what string) (*documents.Document, error) {
 	body, err := json.Marshal(patch)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := c.Raw(ctx, &api.Request{
 		Method: http.MethodPatch, Path: docPath(plural, id), Body: body,
-		ContentType: "application/merge-patch+json",
+		Header: header, ContentType: "application/merge-patch+json",
 	})
 	if r := api.Stored(err); r != nil { // stored; its push is held or was refused
 		d, _ := documents.FromJSON(api.Unwrap(r.Body))
@@ -915,7 +916,54 @@ func patchDoc(ctx context.Context, c *api.Client, plural, id string, patch map[s
 	return d, nil
 }
 
-func (e *Env) move(ctx context.Context, df *docFlags, hf *heldFlags, fleet, dev string) error {
+// moveRefusal explains a move refused for what the device would lose; nil for
+// any other error.
+func moveRefusal(err error, dev string) error {
+	var a *api.Error
+	if !errors.As(err, &a) || a.Code != "fleet_move_unacknowledged" {
+		return nil
+	}
+	var d struct {
+		Reasons []string `json:"reasons"`
+		Preview struct {
+			OS struct {
+				Current string `json:"current_version"`
+				Target  string `json:"target_version"`
+			} `json:"os"`
+			Changes []struct {
+				Setting   string `json:"setting"`
+				From, To  any
+				Downgrade bool `json:"security_downgrade"`
+			} `json:"changes"`
+		} `json:"preview"`
+	}
+	b, merr := json.Marshal(a.Data)
+	if merr != nil || json.Unmarshal(b, &d) != nil || len(d.Reasons) == 0 {
+		return nil
+	}
+	msg := "refused: move device " + dev + " would leave it less protected"
+	if slices.Contains(d.Reasons, "os_downgrade") {
+		msg += "\n  older OS release"
+		if d.Preview.OS.Current != "" && d.Preview.OS.Target != "" {
+			msg += ": " + d.Preview.OS.Current + " to " + d.Preview.OS.Target
+		}
+	}
+	for _, c := range d.Preview.Changes {
+		if c.Downgrade {
+			msg += fmt.Sprintf("\n  %s: %v to %v", c.Setting, orUnset(c.From), orUnset(c.To))
+		}
+	}
+	return &exitErr{code: exitConflict, err: errors.New(msg + "\nTo move it anyway, add --acknowledge " + strings.Join(d.Reasons, ","))}
+}
+
+func orUnset(v any) any {
+	if v == nil || v == "" {
+		return "not set"
+	}
+	return v
+}
+
+func (e *Env) move(ctx context.Context, df *docFlags, hf *heldFlags, fleet string, acks []string, dev string) error {
 	if fleet == "" {
 		return usageErr("--fleet is required")
 	}
@@ -931,7 +979,14 @@ func (e *Env) move(ctx context.Context, df *docFlags, hf *heldFlags, fleet, dev 
 	if err != nil {
 		return err
 	}
-	updated, err := patchDoc(ctx, c, "devices", id, documents.MovePatch(fleetID), "move device "+dev)
+	var header http.Header
+	if len(acks) > 0 {
+		header = http.Header{"X-Admrl-Acknowledge": {strings.Join(acks, ",")}}
+	}
+	updated, err := patchDoc(ctx, c, "devices", id, documents.MovePatch(fleetID), header, "move device "+dev)
+	if refused := moveRefusal(err, dev); refused != nil {
+		return refused
+	}
 	held := api.Stored(err) != nil
 	if err != nil && !held {
 		return err
@@ -960,7 +1015,7 @@ func (e *Env) override(ctx context.Context, df *docFlags, hf *heldFlags, sets, u
 	if err != nil {
 		return err
 	}
-	updated, err := patchDoc(ctx, c, "devices", id, patch, "override device "+dev)
+	updated, err := patchDoc(ctx, c, "devices", id, patch, nil, "override device "+dev)
 	held := api.Stored(err) != nil
 	if err != nil && !held {
 		return err

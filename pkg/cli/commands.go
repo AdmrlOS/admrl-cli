@@ -542,16 +542,22 @@ func (e *Env) deviceVerb(verb, groupShort, short, long, example string, args cob
 func (e *Env) moveCmd() *cobra.Command {
 	var df docFlags
 	var fleet string
+	var acks []string
 	var hf *heldFlags
-	return e.deviceVerb("move", "move a device to another fleet", "move a device to another fleet", "",
+	return e.deviceVerb("move", "move a device to another fleet", "move a device to another fleet",
+		lines("A move that installs an older OS release or weakens the device's security can be refused.",
+			"The refusal lists what the device loses and the --acknowledge value that makes the move."),
 		"  admrl move device edge-1 --fleet prod", posArgs(1, 1, "id|name"), "device <id|name> --fleet <id|name>",
 		func(c *cobra.Command) {
 			df.bind(c.Flags(), flagsDoc)
 			c.Flags().StringVar(&fleet, "fleet", "", "target fleet `id|name` (required)")
 			mustRegister(c, "fleet", e.completeNamesFlag("fleets"))
+			c.Flags().StringSliceVar(&acks, "acknowledge", nil, "accept a loss the move was refused for: os_downgrade, security_downgrade")
 			hf = e.bindHeld(c)
 		},
-		func(cmd *cobra.Command, a []string) error { return e.move(cmd.Context(), &df, hf, fleet, a[0]) },
+		func(cmd *cobra.Command, a []string) error {
+			return e.move(cmd.Context(), &df, hf, fleet, acks, a[0])
+		},
 		e.completeArgs("devices"))
 }
 

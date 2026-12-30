@@ -592,6 +592,39 @@ func TestMove(t *testing.T) {
 	if code, _, e := cli(t, "move", "device", testDevice, "--fleet", testFleet); code != 3 || !strings.Contains(e, "conflict") {
 		t.Fatalf("409: %d %s", code, e)
 	}
+	if _, _, e := cli(t, "move", "device", testDevice, "--fleet", testFleet); strings.Contains(e, "--acknowledge") {
+		t.Fatalf("a conflict that is not a refused move offers to acknowledge it: %s", e)
+	}
+	d.json("PATCH "+devPath, 409, map[string]any{"data": map[string]any{
+		"error": "fleet_move_unacknowledged", "message": "m", "reasons": []string{"os_downgrade", "security_downgrade"},
+		"preview": map[string]any{
+			"os": map[string]any{"current_version": "1.2.9", "target_version": "1.2.3"},
+			"changes": []map[string]any{
+				{"setting": "policy.security.workloadConfinement", "from": "enforce", "security_downgrade": true},
+				{"setting": "power.mode", "from": "7W", "to": "15W"},
+			},
+		},
+	}})
+	code, _, e = cli(t, "move", "device", testDevice, "--fleet", testFleet)
+	for _, want := range []string{"1.2.9 to 1.2.3", "workloadConfinement: enforce to not set", "--acknowledge os_downgrade,security_downgrade"} {
+		if code != 3 || !strings.Contains(e, want) {
+			t.Errorf("refused move: %d, no %q in %s", code, want, e)
+		}
+	}
+	if strings.Contains(e, "power.mode") {
+		t.Errorf("a harmless change is listed as a loss: %s", e)
+	}
+	d.json("PATCH "+devPath, 200, deviceDoc("rv-10", 10, testFleet2))
+	if code, _, e := cli(t, "move", "device", testDevice, "--fleet", testFleet, "--acknowledge", "os_downgrade,security_downgrade"); code != 0 {
+		t.Fatalf("acknowledged: %d %s", code, e)
+	}
+	reqs := d.requests("PATCH", devPath)
+	if h := reqs[len(reqs)-1].Header.Get("X-Admrl-Acknowledge"); h != "os_downgrade,security_downgrade" {
+		t.Errorf("acknowledge header = %q", h)
+	}
+	if h := reqs[0].Header.Get("X-Admrl-Acknowledge"); h != "" {
+		t.Errorf("a plain move acknowledges %q", h)
+	}
 	if code, _, e := cli(t, "move", "device", testDevice, "--fleet", "nowhere"); code != 1 || !strings.Contains(e, `no fleet named "nowhere"`) {
 		t.Fatalf("unknown fleet: %d %s", code, e)
 	}
