@@ -11,3 +11,13 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /internal/build
+    target-branch: staging
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # a hijacked release is usually withdrawn within days
+    groups:
+      docker:
+        patterns: ["*"]

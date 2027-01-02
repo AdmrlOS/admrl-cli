@@ -1,0 +1,32 @@
+name: Vulnerabilities
+
+# Known vulnerabilities in the dependencies. The weekly run finds those published after the last push; GitHub runs a
+# schedule only once this file is on the default branch.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "35 16 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'staging' || '' }} # what the next release is built from
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: govulncheck
+        env:
+          GOWORK: "off"
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          GOFLAGS=-mod=vendor "$(go env GOPATH)/bin/govulncheck" ./...
